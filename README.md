@@ -194,6 +194,8 @@ WantedBy=multi-user.target
 
 Then run `sudo systemctl enable --now marinewx-bot`. Use `journalctl -u marinewx-bot -f` to watch its log.
 
+To run the bot, the Discord post and the bulletins on a Linux server such as a Linode, see [deploy/linode/README.md](deploy/linode/README.md). It includes reaching the home iGate through a Cloudflare Tunnel.
+
 ### AWS Lambda
 
 The Lambda posts the same message as the script. It imports `aprs_marinewx_discord.py`, so the zip must contain both files:

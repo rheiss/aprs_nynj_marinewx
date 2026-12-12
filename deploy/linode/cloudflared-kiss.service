@@ -1,0 +1,26 @@
+# /etc/systemd/system/cloudflared-kiss.service
+#
+# Opens 127.0.0.1:8001 on the Linode and carries it through Cloudflare Access to the
+# home tunnel, which hands it to the iGate's KISS TNC port. The bulletin script then
+# sends with --kiss-tcp 127.0.0.1:8001, exactly as it does at home.
+#
+# Settings and the Access service token are in /etc/cloudflared/kiss.env (root only),
+# not here, so they never show up in `systemctl status` or `ps`.
+
+[Unit]
+Description=Cloudflare Access TCP: 127.0.0.1:8001 -> home iGate KISS TNC
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=marinewx
+EnvironmentFile=/etc/cloudflared/kiss.env
+# Check the path with `which cloudflared`; the Cloudflare package puts it in /usr/bin.
+ExecStart=/usr/bin/cloudflared access tcp
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

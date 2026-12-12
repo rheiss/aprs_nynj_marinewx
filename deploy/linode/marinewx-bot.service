@@ -1,0 +1,24 @@
+# /etc/systemd/system/marinewx-bot.service
+#
+# The APRS message bot. Runs as the marinewx user, reads callsign and passcode from
+# the project's .env, and restarts after crashes and reboots. Outgoing connections
+# only (APRS-IS, NWS); it doesn't use the Cloudflare tunnel.
+
+[Unit]
+Description=APRS marine forecast bot (aprs_nynj_marinewx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=marinewx
+WorkingDirectory=/home/marinewx/aprs_nynj_marinewx
+EnvironmentFile=/home/marinewx/aprs_nynj_marinewx/.env
+ExecStart=/usr/bin/python3 aprs_marinewx_bot.py
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
