@@ -134,15 +134,25 @@ class Etiquette(unittest.TestCase):
         clock.t += 60
         self.assertEqual(texts(bot.handle_line(msg("hello?", msgno="2"))), ["ack2"])
 
-    def test_rate_limit(self):
+    def test_rate_limit_explains_once_then_stays_quiet(self):
         bot, clock = make_bot()
-        answered = 0
-        for i in range(8):
+        replies = []
+        for i in range(10):
             clock.t += 5
-            answered += len(bot.handle_line(msg("SANDY", msgno=str(i)))) > 1
-        self.assertEqual(answered, 4)
+            replies.append(texts(bot.handle_line(msg("SANDY", msgno=str(i))))[1:])
+        self.assertTrue(all(r and r[0].startswith("SandyHk") for r in replies[:6]))
+        self.assertEqual(replies[6], ["Limit 6 requests per 5 min. Try again in 5 min"])
+        self.assertEqual(replies[7:], [[], [], []])
         clock.t += 400
         self.assertGreater(len(bot.handle_line(msg("SANDY", msgno="99"))), 1)
+
+    def test_help_after_unknown_command(self):
+        """The test run that found the silent limit: help must still be answered."""
+        bot, clock = make_bot()
+        for i, cmd in enumerate(["SANDY", "NYH", "CAPEMAY", "delaware", "help"]):
+            clock.t += 20
+            out = texts(bot.handle_line(msg(cmd, msgno=str(i))))
+        self.assertEqual(out[1:], HELP)
 
     def test_retries_until_acked(self):
         bot, clock = make_bot()

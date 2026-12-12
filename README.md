@@ -112,7 +112,7 @@ To check a run, look for `<--- Got from TNC (KISS)` in the iGate's serial log, a
 
 Zone names: `NYH` (ANZ338), `SANDY` (ANZ450), `MANASQ` or `LBI` (ANZ451), `AC` (ANZ452), `CAPEMAY` (ANZ453).
 
-The bot connects to APRS-IS and receives only messages addressed to it, so it hears questions from anywhere: from radios through any iGate, and from apps. It acks every message and resends each reply until that's acked (3 tries at most). It answers a station at most 4 times in 5 minutes, sends the "unknown command" reply at most once in 30 minutes per station (so two bots can't keep answering each other), and reuses NWS data for 15 minutes.
+The bot connects to APRS-IS and receives only messages addressed to it, so it hears questions from anywhere: from radios through any iGate, and from apps. It acks every message and resends each reply until that's acked (3 tries at most). It answers a station at most 6 times in 5 minutes. Going over gets one notice (`Limit 6 requests per 5 min. Try again in 3 min`) and then silence until the window clears. It sends the "unknown command" reply at most once in 30 minutes per station (so two bots can't keep answering each other), and reuses NWS data for 15 minutes.
 
 To see a reply without connecting to anything:
 
@@ -137,7 +137,7 @@ Terminal 2, the bot:
 APRS_BOT_CALLSIGN=YOURCALL-12 python3 aprs_marinewx_bot.py --server localhost:14580
 ```
 
-Back in terminal 1, type messages:
+Back in terminal 1, type messages. Every typed message comes from the same test station, so after 6 you'll get the limit notice. Use `CALL> text` to ask as a different station:
 
 ```text
 SANDY 2                  a message from the test station N0TEST-7

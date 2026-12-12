@@ -12,7 +12,8 @@ Zones: NYH (ANZ338), SANDY (ANZ450), MANASQ/LBI (ANZ451), AC (ANZ452), CAPEMAY (
 
 It logs into APRS-IS, receives only messages addressed to it, acks each one, and
 answers. Replies are retried until acked (3 tries). To keep airtime and NWS polite,
-it answers a station at most 4 times per 5 minutes and caches NWS data for 15 minutes.
+it answers a station at most 6 times per 5 minutes (going over gets one notice, then
+silence) and caches NWS data for 15 minutes.
 
 Usage:
   python3 aprs_marinewx_bot.py --ask "SANDY 2"                  # print a reply; no APRS-IS
@@ -47,7 +48,7 @@ DEFAULT_SERVER = "rotate.aprs2.net:14580"
 CACHE_SECONDS = 15 * 60          # reuse NWS data this long
 RETRY_GAPS = (45, 90, 120)       # wait after each send of a reply; 3 sends, then give up
 DUP_SECONDS = 30 * 60            # a repeated message number within this is a retry: ack only
-RATE_WINDOW, RATE_MAX = 300, 4   # answers per station per window
+RATE_WINDOW, RATE_MAX = 300, 6   # answers per station per window
 HELP_EVERY = 30 * 60             # "unknown command" reply at most this often per station
 MAX_PERIODS = 3
 MAX_REPLIES = 4                  # messages per answer
@@ -157,6 +158,7 @@ class Bot:
         self.seen: dict = {}        # (src, msgno or text) -> when
         self.asked: dict = {}       # src -> [when, ...]
         self.helped: dict = {}      # src -> when we last sent UNKNOWN
+        self.limited: dict = {}     # src -> when we last sent the rate-limit notice
         self.pending: dict = {}     # our msgno -> {to, text, sends, due}
         self.next_id = 1
 
@@ -193,7 +195,13 @@ class Bot:
         recent = [t for t in self.asked.get(src, []) if now - t < RATE_WINDOW]
         if len(recent) >= RATE_MAX:
             self.asked[src] = recent
-            return []                                        # over the limit: stay quiet
+            # Say why once, then stay quiet until the window clears (no loops with bots).
+            if now - self.limited.get(src, -RATE_WINDOW) < RATE_WINDOW:
+                return []
+            self.limited[src] = now
+            wait = int((recent[0] + RATE_WINDOW - now) // 60) + 1
+            return [f"Limit {RATE_MAX} requests per {RATE_WINDOW // 60} min. "
+                    f"Try again in {wait} min"]
         self.asked[src] = recent + [now]
 
         words = text.upper().split()
