@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-A small hobby project. It pulls NWS coastal marine forecasts for New York Harbor down to Cape May (zones ANZ338 and ANZ450–453) from tgftp.nws.noaa.gov and posts them to a Discord channel. Plain Python 3, standard library only, no AI at runtime.
+A small hobby project. It pulls NWS coastal marine forecasts for New York Harbor down to Cape May (zones ANZ338 and ANZ450–453) from NWS and relays them three ways: Discord posts (script or AWS Lambda), APRS bulletins over LoRa RF and APRS-IS, and an APRS message bot that answers questions. The repo and folder are named aprs_nynj_marinewx; the .py file names kept their original names (the Lambda handler depends on them). Plain Python 3, standard library only, no AI at runtime.
 
 ## Files
 

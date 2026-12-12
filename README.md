@@ -1,6 +1,12 @@
-# NJ Marine Forecast → Discord
+# NY/NJ Marine Forecast: APRS and Discord
 
-Posts the National Weather Service coastal marine forecasts from New York Harbor down to Cape May, New Jersey, to a Discord channel. It's plain Python 3 with no third-party packages.
+Relays the National Weather Service coastal marine forecasts from New York Harbor down to Cape May, New Jersey, in three ways:
+
+- **Discord:** posts the forecast to a channel, from your computer or from AWS Lambda on a schedule.
+- **APRS bulletins:** sends a short bulletin per zone over LoRa RF and to APRS-IS, through a KISS iGate.
+- **APRS bot:** answers APRS messages: send it a zone name from any radio or app and it replies with that zone's forecast.
+
+It's plain Python 3 with no third-party packages.
 
 > **Unofficial.** This relays NWS forecasts as-is and may be late, incomplete or broken. Always check [weather.gov/marine](https://www.weather.gov/marine) before heading out.
 
@@ -176,8 +182,8 @@ Wants=network-online.target
 
 [Service]
 User=pi
-WorkingDirectory=/home/pi/aprs_marinewx_discord
-EnvironmentFile=/home/pi/aprs_marinewx_discord/.env
+WorkingDirectory=/home/pi/aprs_nynj_marinewx
+EnvironmentFile=/home/pi/aprs_nynj_marinewx/.env
 ExecStart=/usr/bin/python3 aprs_marinewx_bot.py
 Restart=always
 RestartSec=30
