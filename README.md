@@ -21,6 +21,9 @@ Each zone becomes a Discord embed with the NWS headlines (advisories, watches an
 | `aprs_marinewx_discord.py` | Fetches the forecasts and posts them to Discord through a webhook. |
 | `aprs_marinewx_discord_lambda.py` | AWS Lambda version. It posts the same forecasts to Discord, reusing the code in `aprs_marinewx_discord.py`. |
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
+| `aprs_marinewx_bot.py` | APRS message bot: send it a zone name and it replies with the forecast. |
+| `fake_aprsis.py` | A pretend APRS-IS server on your own computer, for testing the bot without the real network. |
+| `test_aprs_marinewx_bot.py` | Tests for the bot's message handling. |
 | `test_aprs_marinewx_lora.py` | Tests for the RF bulletin text: real NWS wording, hazard times, length limits. Run `python3 -m unittest -v`. |
 | `samples/` | Real NWS forecast files and an alerts response (`alerts.json`), saved for testing without the network. |
 
@@ -95,6 +98,95 @@ The iGate announces itself on your local network as `igate-<its callsign>.local`
 **Use a different SSID from the iGate.** The firmware silently drops TNC frames that carry its own callsign, unless **Accept own frames** is on. If the iGate is `YOURCALL-10`, send as `YOURCALL-11` (or another SSID). If you send as `YOURCALL-10`, the only sign of the problem is "Ignored own frame" in the iGate's serial log.
 
 To check a run, look for `<--- Got from TNC (KISS)` in the iGate's serial log, and search for your sending callsign on [aprs.fi](https://aprs.fi). Other iGates that hear your RF bulletins will upload them too. That's normal, because APRS-IS drops the duplicates.
+
+### APRS bot
+
+`aprs_marinewx_bot.py` answers APRS messages. Send a message to the bot's callsign from any APRS radio or app, and it replies:
+
+| Message | Reply |
+|---------|-------|
+| `SANDY` (or `ANZ450`, `450`) | `SandyHk-Manasq GaleWtch fm Mon 1P. NW15-20G25 3-5ft` |
+| `SANDY 3` | that, plus `Tngt SW5-10 2ft; Sun S5-15G20 2-3ft` |
+| `HAZ` | `ANZ338 GaleWtch fm Mon 4P; ANZ450-453 GaleWtch fm Mon 1P` |
+| `HELP` or `?` | the command list |
+
+Zone names: `NYH` (ANZ338), `SANDY` (ANZ450), `MANASQ` or `LBI` (ANZ451), `AC` (ANZ452), `CAPEMAY` (ANZ453).
+
+The bot connects to APRS-IS and receives only messages addressed to it, so it hears questions from anywhere: from radios through any iGate, and from apps. It acks every message and resends each reply until that's acked (3 tries at most). It answers a station at most 4 times in 5 minutes, sends the "unknown command" reply at most once in 30 minutes per station (so two bots can't keep answering each other), and reuses NWS data for 15 minutes.
+
+To see a reply without connecting to anything:
+
+```bash
+python3 aprs_marinewx_bot.py --ask "SANDY 3"                    # live NWS data
+python3 aprs_marinewx_bot.py --ask HAZ --samples samples        # saved files, no network
+```
+
+#### 1. Test it on your own computer
+
+`fake_aprsis.py` pretends to be an APRS-IS server, on your computer only. You type messages as if you were a station, and you see exactly what the bot would send. Nothing reaches the real APRS network, and no passcode is needed.
+
+Terminal 1, the pretend server:
+
+```bash
+python3 fake_aprsis.py
+```
+
+Terminal 2, the bot:
+
+```bash
+APRS_BOT_CALLSIGN=YOURCALL-12 python3 aprs_marinewx_bot.py --server localhost:14580
+```
+
+Back in terminal 1, type messages:
+
+```text
+SANDY 2                  a message from the test station N0TEST-7
+W1ABC-9> HAZ             a message from another station
+!<raw packet>            any raw APRS-IS line, e.g. a position the bot should ignore
+quit                     stop
+```
+
+The pretend server acks the bot's replies the way a radio would. Start it with `--no-ack` to watch the bot resend replies (after 45 seconds, then 90 more).
+
+#### 2. Go live
+
+1. Pick a spare SSID for the bot, e.g. `YOURCALL-12`, different from your iGate and from the SSID you send bulletins with.
+2. Put `APRS_BOT_CALLSIGN` and `APRS_PASSCODE` in `.env`. The passcode is the same one your iGate uses, because it depends only on your base callsign.
+3. Run it:
+
+   ```bash
+   set -a; source .env; set +a
+   python3 aprs_marinewx_bot.py          # connects to rotate.aprs2.net:14580
+   ```
+
+   The log should show `logresp YOURCALL-12 verified`. If it says `unverified`, the passcode is wrong, and the bot stops because it couldn't send replies.
+4. From your phone's APRS app or a radio, send `HELP` to `YOURCALL-12`. The bot's log shows `RX` for the question and `TX` for the ack and the reply.
+
+You're the control operator for the bot's automatic replies, under your callsign.
+
+#### 3. Keep it running
+
+The bot has to stay connected, so it needs an always-on machine, such as a Raspberry Pi (AWS Lambda won't work). It reconnects by itself if the connection drops. On a Pi, a systemd service restarts it after reboots and crashes. Save this as `/etc/systemd/system/marinewx-bot.service`, changing the paths and user:
+
+```ini
+[Unit]
+Description=APRS marine forecast bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/aprs_marinewx_discord
+EnvironmentFile=/home/pi/aprs_marinewx_discord/.env
+ExecStart=/usr/bin/python3 aprs_marinewx_bot.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run `sudo systemctl enable --now marinewx-bot`. Use `journalctl -u marinewx-bot -f` to watch its log.
 
 ### AWS Lambda
 
