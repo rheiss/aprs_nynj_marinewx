@@ -64,6 +64,29 @@ APRS_CALLSIGN=YOURCALL-10 python3 aprs_marinewx_lora.py --send --kiss-serial /de
 
 The script sends one APRS group bulletin per zone, addressed `BLN1MWX` to `BLN5MWX`, each at most 67 characters, for example `SandyHk-Manasq SCA til 11A;GaleWtch Mon. NW15-20G25 3-5ft`. It transmits only when you add `--send`, and it refuses to transmit under `N0CALL`. **You need an amateur radio license to transmit.** Keep bulletins infrequent: once or twice a day, after each NWS issuance, is plenty.
 
+#### Sending through a CA2RXU LoRa APRS iGate (RF and APRS-IS)
+
+The [CA2RXU LoRa APRS iGate](https://github.com/richonguzman/LoRa_APRS_iGate) firmware can take each frame from its TNC server, transmit it on RF and upload it to APRS-IS. The script needs no extra options for this:
+
+```bash
+APRS_CALLSIGN=YOURCALL-11 python3 aprs_marinewx_lora.py --send --kiss-tcp igate-YOURCALL-10.local:8001
+```
+
+The iGate announces itself on your local network as `igate-<its callsign>.local`, or you can use its IP address. Set these in the iGate's web page:
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| Enable TNC server (Port 8001) | on | The script connects to this port. |
+| Protocol | KISS | The script sends KISS frames. In TNC2 (text) mode the iGate can't read them. |
+| Enable LoRa Tx | on | Needed for **RF**. |
+| Enable APRS Bridge | on | Needed for **APRS-IS**. It's off by default. |
+| APRS-IS | enabled, with a valid passcode | The iGate uploads only while it's connected to APRS-IS. |
+| Eco mode | off | The TNC server doesn't run in eco mode. |
+
+**Use a different SSID from the iGate.** The firmware silently drops TNC frames that carry its own callsign, unless **Accept own frames** is on. If the iGate is `YOURCALL-10`, send as `YOURCALL-11` (or another SSID). If you send as `YOURCALL-10`, the only sign of the problem is "Ignored own frame" in the iGate's serial log.
+
+To check a run, look for `<--- Got from TNC (KISS)` in the iGate's serial log, and search for your sending callsign on [aprs.fi](https://aprs.fi). Other iGates that hear your RF bulletins will upload them too. That's normal, because APRS-IS drops the duplicates.
+
 ### AWS Lambda
 
 The Lambda posts the same message as the script. It imports `aprs_marinewx_discord.py`, so the zip must contain both files:
