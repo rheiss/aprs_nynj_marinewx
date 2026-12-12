@@ -5,7 +5,7 @@ A small hobby project. It pulls NWS coastal marine forecasts for New York Harbor
 ## Files
 
 - `aprs_marinewx_discord.py`: the main script. It fetches, parses, builds Discord embeds and posts to the webhook in `DISCORD_WEBHOOK_URL`. Use `--dry-run` to print instead of posting, and `--periods N` to choose how many forecast periods are posted.
-- `aprs_marinewx_discord_lambda.py`: an AWS Lambda version that fetches and returns the forecasts as JSON but doesn't post anything. Its parser is a slimmer copy of the one in the main script, so a parser fix usually needs to go in both files (or the two should be merged).
+- `aprs_marinewx_discord_lambda.py`: the AWS Lambda handler. It imports `build_all_embeds` and `post_to_discord` from the main script and posts to `DISCORD_WEBHOOK_URL`; the event `{"dry_run": true}` returns the embeds instead. Deploy both .py files in one zip. Keep it a thin wrapper: parser and formatting changes belong in the main script.
 - `aprs_marinewx_lora.py`: builds one APRS group bulletin per zone (at most 67 characters, ASCII) and sends it as AX.25 in KISS frames over TCP or serial. It imports the parser from `aprs_marinewx_discord.py`. It only transmits with `--send` and a real `APRS_CALLSIGN`; keep both of those guardrails.
 - `samples/`: real NWS zone files saved on 2026-12-12. They include a Small Craft Advisory and a Gale Watch headline that wraps onto two lines. Use them to test parser changes without the network.
 

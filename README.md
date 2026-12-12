@@ -19,7 +19,7 @@ Each zone becomes a Discord embed with the NWS headlines (advisories, watches an
 | File | What it does |
 |------|--------------|
 | `aprs_marinewx_discord.py` | Fetches the forecasts and posts them to Discord through a webhook. |
-| `aprs_marinewx_discord_lambda.py` | AWS Lambda version. It fetches the forecasts and returns them as JSON, but doesn't post them. |
+| `aprs_marinewx_discord_lambda.py` | AWS Lambda version. It posts the same forecasts to Discord, reusing the code in `aprs_marinewx_discord.py`. |
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
 | `samples/` | Real NWS forecast files, saved for testing the parser without the network. |
 
@@ -66,10 +66,22 @@ The script sends one APRS group bulletin per zone, addressed `BLN1MWX` to `BLN5M
 
 ### AWS Lambda
 
-Upload `aprs_marinewx_discord_lambda.py` with handler `aprs_marinewx_discord_lambda.lambda_handler` on a Python 3.12 runtime, with a 30-second timeout. A test event such as `{"periods": 3}` is optional. To run it locally:
+The Lambda posts the same message as the script. It imports `aprs_marinewx_discord.py`, so the zip must contain both files:
 
 ```bash
-python3 aprs_marinewx_discord_lambda.py
+zip lambda.zip aprs_marinewx_discord.py aprs_marinewx_discord_lambda.py
+```
+
+1. Create a function on the **Python 3.12** runtime and upload `lambda.zip`. Set the handler to `aprs_marinewx_discord_lambda.lambda_handler`, and under **General configuration** set the timeout to **60 seconds**. 128 MB of memory is plenty, and it needs no VPC or layers.
+2. Under **Configuration → Environment variables**, add `DISCORD_WEBHOOK_URL` and `NWS_USER_AGENT`. Anyone who can read the function's configuration can see the webhook, so limit who has access to it.
+3. Test it with the event `{"dry_run": true}`. That returns the embeds without posting. Then run an empty event `{}` to post for real. `{"periods": 3}` changes how many forecast periods are posted.
+4. Schedule it with an **EventBridge** trigger. For example, `cron(15 11,21 * * ? *)` posts at 6:15 AM and 4:15 PM EST. EventBridge cron runs in UTC, so in summer these times move an hour later in local time.
+
+If a post fails, the run errors and the reason Discord gave (such as `Unknown Webhook` or a rate limit) is in CloudWatch Logs. To test locally:
+
+```bash
+python3 aprs_marinewx_discord_lambda.py          # dry run: prints the embeds
+python3 aprs_marinewx_discord_lambda.py --post   # posts to DISCORD_WEBHOOK_URL
 ```
 
 ## Data source
@@ -79,7 +91,6 @@ Forecasts come from the NWS zone text files at `tgftp.nws.noaa.gov/data/forecast
 ## Ideas / roadmap
 
 - Post only when a forecast changes.
-- Merge the two scripts so they share one parser.
 
 ## License
 

@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
@@ -159,7 +160,9 @@ def _clean_headline(h: str) -> str:
     h = re.sub(r"\s+", " ", h).strip().strip(".").strip()
     h = h.capitalize()
     # restore time-zone / AM-PM abbreviations that capitalize() lowercased
-    return re.sub(r"\b(am|pm|est|edt|nm|kt)\b", lambda m: m.group(1).upper(), h)
+    h = re.sub(r"\b(am|pm|est|edt|nm|kt)\b", lambda m: m.group(1).upper(), h)
+    return re.sub(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+                  lambda m: m.group(1).capitalize(), h)
 
 
 # ---- Format for Discord ----------------------------------------------------
@@ -206,6 +209,26 @@ def error_embed(zone: str, label: str, err: Exception) -> dict:
     }
 
 
+def build_all_embeds(n_periods: int) -> tuple:
+    """Fetch every zone and return (embeds, failures). A failed zone gets a gray error embed."""
+    embeds, failures = [], 0
+    for zone, label in ZONES:
+        try:
+            fc = parse_zone_forecast(fetch_zone_text(zone))
+            embeds.append(build_embed(zone, label, fc, n_periods))
+        except Exception as e:  # one bad zone shouldn't sink the whole post
+            failures += 1
+            print(f"[{zone}] {type(e).__name__}: {e}", file=sys.stderr)
+            embeds.append(error_embed(zone, label, e))
+
+    # Keep the whole message under Discord's 6000-char limit
+    total = sum(len(e.get("title", "")) + len(e.get("description", "")) for e in embeds)
+    if total > 5500:
+        for e in embeds:
+            e["description"] = e["description"][: 5500 // len(embeds)]
+    return embeds, failures
+
+
 # ---- Post ------------------------------------------------------------------
 
 
@@ -222,9 +245,14 @@ def post_to_discord(webhook: str, embeds: list) -> None:
         headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        if resp.status not in (200, 204):
-            raise RuntimeError(f"Discord returned HTTP {resp.status}")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            if resp.status not in (200, 204):
+                raise RuntimeError(f"Discord returned HTTP {resp.status}")
+    except urllib.error.HTTPError as e:
+        # Surface Discord's reason (bad webhook, rate limit, invalid embed) without the URL.
+        body = e.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"Discord returned HTTP {e.code}: {body}") from None
 
 
 def main() -> int:
@@ -238,21 +266,7 @@ def main() -> int:
         print("Set DISCORD_WEBHOOK_URL (or use --dry-run).", file=sys.stderr)
         return 2
 
-    embeds, failures = [], 0
-    for zone, label in ZONES:
-        try:
-            fc = parse_zone_forecast(fetch_zone_text(zone))
-            embeds.append(build_embed(zone, label, fc, args.periods))
-        except Exception as e:  # one bad zone shouldn't sink the whole post
-            failures += 1
-            print(f"[{zone}] {type(e).__name__}: {e}", file=sys.stderr)
-            embeds.append(error_embed(zone, label, e))
-
-    # Keep the whole message under Discord's 6000-char limit
-    total = sum(len(e.get("title", "")) + len(e.get("description", "")) for e in embeds)
-    if total > 5500:
-        for e in embeds:
-            e["description"] = e["description"][: 5500 // len(embeds)]
+    embeds, failures = build_all_embeds(args.periods)
 
     if args.dry_run:
         print(json.dumps(embeds, indent=2, ensure_ascii=False))
