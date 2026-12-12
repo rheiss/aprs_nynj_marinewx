@@ -4,7 +4,7 @@ Discord channel through a webhook. Fetching, parsing and posting all come from
 aprs_marinewx_discord.py, so both files must be in the deployment zip.
 
 Handler:  aprs_marinewx_discord_lambda.lambda_handler
-Runtime:  Python 3.12   Timeout: 60 s   Memory: 128 MB   No VPC, no layers.
+Runtime:  Python 3.12   Timeout: 5 min (normally a few seconds; covers slow NWS and retries)   Memory: 128 MB   No VPC, no layers.
 Env:
   DISCORD_WEBHOOK_URL  required to post (a secret: anyone with it can post to the channel)
   DISCORD_WEBHOOK_URLS optional, several webhooks separated by spaces: posts to each
@@ -34,7 +34,7 @@ def lambda_handler(event, context):
     if not webhooks and not dry_run:
         raise RuntimeError("DISCORD_WEBHOOK_URL(S) is not set (or send {\"dry_run\": true})")
 
-    embeds, failures = build_all_embeds(n_periods)   # per-zone errors go to CloudWatch Logs
+    embeds, failures, alerts_ok = build_all_embeds(n_periods)   # errors go to CloudWatch Logs
     ok = len(ZONES) - failures
     if ok == 0:
         raise RuntimeError("All zones failed; nothing posted")
@@ -44,8 +44,11 @@ def lambda_handler(event, context):
 
     failed = post_to_all(webhooks, embeds)           # logs each webhook's result
     posted = len(webhooks) - len(failed)
-    log.info("run finished", extra={"fields": {
-        "zones_ok": ok, "webhooks_ok": posted, "webhooks_failed": len(failed)}})
+    degraded = failures > 0 or not alerts_ok
+    log.log(logging.WARNING if (failed or degraded) else logging.INFO, "run finished",
+            extra={"fields": {"result": "partial" if failed else "degraded" if degraded else "ok",
+                              "zones_ok": ok, "alerts": "ok" if alerts_ok else "failed",
+                              "webhooks_ok": posted, "webhooks_failed": len(failed)}})
     if failed:   # after trying them all, so one bad webhook doesn't block the others
         raise RuntimeError(f"Posted to {posted} of {len(webhooks)} webhooks; " + "; ".join(failed))
     return {"posted": True, "ok": ok, "failed": failures, "webhooks": posted}

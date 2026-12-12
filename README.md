@@ -81,6 +81,8 @@ Each run writes a few log lines to stderr: when it started, what it built, the r
 2026-12-13 06:15:03 ERROR marinewx.discord run finished result=partial webhooks_ok=1 webhooks_failed=1 seconds=1.4 exit=1
 ```
 
+- The last line's `result` is `ok` when everything worked, and `degraded` (a WARNING, exit code 0) when the post went out but a zone or the alerts were missing, after one retry each. `partial` or `all webhooks failed` (an ERROR, exit code 1) means a webhook didn't get the post.
+- If a zone's forecast or the alerts don't arrive, the script waits 5 seconds and tries once more, logging `NWS fetch failed, retrying`. NWS's servers are sometimes slow for a moment, especially around issue times.
 - `LOG_LEVEL=DEBUG` adds a line per zone: its issue time, number of periods and hazards. `WARNING` keeps only problems.
 - `LOG_FORMAT=json` writes one JSON object per line instead, for log tools such as CloudWatch Logs Insights, Loki or `jq`.
 - Webhook URLs never appear in the logs. Webhooks are named by number (`webhook=2`), and any URL that slips into a message is replaced with `<webhook>`.
@@ -248,7 +250,7 @@ The Lambda posts the same message as the script. It imports `aprs_marinewx_disco
 zip lambda.zip aprs_marinewx_discord.py aprs_marinewx_discord_lambda.py
 ```
 
-1. Create a function on the **Python 3.12** runtime and upload `lambda.zip`. Set the handler to `aprs_marinewx_discord_lambda.lambda_handler`, and under **General configuration** set the timeout to **60 seconds**. 128 MB of memory is plenty, and it needs no VPC or layers.
+1. Create a function on the **Python 3.12** runtime and upload `lambda.zip`. Set the handler to `aprs_marinewx_discord_lambda.lambda_handler`, and under **General configuration** set the timeout to **5 minutes**. A run normally takes a few seconds; the extra covers NWS being slow, with a retry for each zone, and Lambda only bills the time actually used. 128 MB of memory is plenty, and it needs no VPC or layers.
 2. Under **Configuration → Environment variables**, add `DISCORD_WEBHOOK_URL` (or `DISCORD_WEBHOOK_URLS` for several channels, separated by spaces) and `NWS_USER_AGENT`. Anyone who can read the function's configuration can see the webhook, so limit who has access to it.
 3. Test it with the event `{"dry_run": true}`. That returns the embeds without posting. Then run an empty event `{}` to post for real. `{"periods": 3}` changes how many forecast periods are posted.
 4. Schedule it with an **EventBridge** trigger. For example, `cron(15 11,21 * * ? *)` posts at 6:15 AM and 4:15 PM EST. EventBridge cron runs in UTC, so in summer these times move an hour later in local time.

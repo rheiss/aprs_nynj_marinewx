@@ -415,15 +415,32 @@ def error_embed(zone: str, label: str, err: Exception) -> dict:
     }
 
 
+RETRY_WAIT = 5      # seconds before the one retry of an NWS fetch
+
+
+def _retry(fetch, what: dict):
+    """Call fetch(); if it fails, wait RETRY_WAIT seconds and try once more. NWS's servers
+    are sometimes slow for a moment (around issue times especially), and a second try
+    usually works. The second failure is raised to the caller."""
+    try:
+        return fetch()
+    except Exception as e:
+        log.warning("NWS fetch failed, retrying", extra={"fields": {
+            **what, "wait": RETRY_WAIT, "error": f"{type(e).__name__}: {e}"}})
+        time.sleep(RETRY_WAIT)
+        return fetch()
+
+
 def build_all_embeds(n_periods: int, fetch=None, get_alerts=None, now: datetime | None = None) -> tuple:
-    """Fetch every zone and return (embeds, failures): one embed per marine zone, then
-    one for beach hazards. A failed zone gets a gray error embed. fetch, get_alerts and
+    """Fetch every zone and return (embeds, zone_failures, alerts_ok): one embed per
+    marine zone, then one for beach hazards. A zone that fails twice gets a gray error
+    embed; if alerts fail twice, the forecast headlines are shown instead. fetch, get_alerts and
     now are for tests and --samples; by default everything comes live from NWS."""
     fetch = fetch or fetch_zone_text
     get_alerts = get_alerts or (lambda: fetch_alerts([z for z, _ in ZONES + BEACH_ZONES]))
     now = now or datetime.now(timezone.utc)
     try:
-        by_zone = hazards_by_zone(get_alerts(), now)
+        by_zone = hazards_by_zone(_retry(get_alerts, {"what": "alerts"}), now)
     except Exception as e:
         log.warning("NWS alerts failed; showing forecast headlines instead",
                     extra={"fields": {"error": f"{type(e).__name__}: {e}"}})
@@ -432,7 +449,7 @@ def build_all_embeds(n_periods: int, fetch=None, get_alerts=None, now: datetime 
     embeds, failures, issued = [], 0, {}
     for zone, label in ZONES:
         try:
-            fc = parse_zone_forecast(fetch(zone))
+            fc = parse_zone_forecast(_retry(lambda: fetch(zone), {"zone": zone}))
             hz = None if by_zone is None else by_zone.get(zone, [])
             embeds.append(build_embed(zone, label, fc, n_periods, hz, now))
             issued[zone] = fc["issued"]
@@ -462,7 +479,7 @@ def build_all_embeds(n_periods: int, fetch=None, get_alerts=None, now: datetime 
     if total > 5500:
         for e in embeds:
             e["description"] = e["description"][: 5500 // len(embeds)]
-    return embeds, failures
+    return embeds, failures, by_zone is not None
 
 
 # ---- Post ------------------------------------------------------------------
@@ -547,10 +564,11 @@ def main() -> int:
         kw = {"fetch": lambda z: (Path(args.samples) / f"{z.lower()}.txt").read_text(),
               "get_alerts": lambda: alerts,
               "now": datetime.fromisoformat(alerts["updated"])}
-    embeds, failures = build_all_embeds(args.periods, **kw)
+    embeds, failures, alerts_ok = build_all_embeds(args.periods, **kw)
 
     def done(result: str, code: int, **fields) -> int:
-        level = logging.INFO if code == 0 else logging.ERROR
+        level = (logging.ERROR if code else
+                 logging.WARNING if result == "degraded" else logging.INFO)
         log.log(level, "run finished", extra={"fields": {
             "result": result, **fields, "seconds": round(time.monotonic() - started, 2),
             "exit": code}})
@@ -563,8 +581,12 @@ def main() -> int:
         return done("nothing posted: all zones failed", 1)
     failed = post_to_all(webhooks, embeds)
     ok = len(webhooks) - len(failed)
-    result = "ok" if not failed else ("partial" if ok else "all webhooks failed")
-    return done(result, 1 if failed else 0, webhooks_ok=ok, webhooks_failed=len(failed))
+    if failed:
+        result = "partial" if ok else "all webhooks failed"
+    else:   # posted everywhere; "degraded" if part of the message is missing
+        result = "ok" if (failures == 0 and alerts_ok) else "degraded"
+    return done(result, 1 if failed else 0, webhooks_ok=ok, webhooks_failed=len(failed),
+                zones_failed=failures, alerts="ok" if alerts_ok else "failed")
 
 
 if __name__ == "__main__":
