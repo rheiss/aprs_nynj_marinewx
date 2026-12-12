@@ -20,6 +20,7 @@ Each zone becomes a Discord embed with the NWS headlines (advisories, watches an
 |------|--------------|
 | `aprs_marinewx_discord.py` | Fetches the forecasts and posts them to Discord through a webhook. |
 | `aprs_marinewx_discord_lambda.py` | AWS Lambda version. It fetches the forecasts and returns them as JSON, but doesn't post them. |
+| `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
 | `samples/` | Real NWS forecast files, saved for testing the parser without the network. |
 
 ## Setup
@@ -53,6 +54,16 @@ NWS issues the coastal waters forecast around 4 AM and 4 PM local time. This pos
 15 6 * * * cd /home/pi/marinewx && set -a && . ./.env && /usr/bin/python3 aprs_marinewx_discord.py >> marinewx.log 2>&1
 ```
 
+### APRS over LoRa (RF)
+
+```bash
+python3 aprs_marinewx_lora.py                     # preview the bulletins; nothing is transmitted
+APRS_CALLSIGN=YOURCALL-10 python3 aprs_marinewx_lora.py --send --kiss-tcp 192.168.1.50:8001
+APRS_CALLSIGN=YOURCALL-10 python3 aprs_marinewx_lora.py --send --kiss-serial /dev/ttyUSB0   # needs pyserial
+```
+
+The script sends one APRS group bulletin per zone, addressed `BLN1MWX` to `BLN5MWX`, each at most 67 characters, for example `SandyHk-Manasq SCA til 11A;GaleWtch Mon. NW15-20G25 3-5ft`. It transmits only when you add `--send`, and it refuses to transmit under `N0CALL`. **You need an amateur radio license to transmit.** Keep bulletins infrequent: once or twice a day, after each NWS issuance, is plenty.
+
 ### AWS Lambda
 
 Upload `aprs_marinewx_discord_lambda.py` with handler `aprs_marinewx_discord_lambda.lambda_handler` on a Python 3.12 runtime, with a 30-second timeout. A test event such as `{"periods": 3}` is optional. To run it locally:
@@ -68,7 +79,6 @@ Forecasts come from the NWS zone text files at `tgftp.nws.noaa.gov/data/forecast
 ## Ideas / roadmap
 
 - Post only when a forecast changes.
-- Send a short summary over APRS / LoRa.
 - Merge the two scripts so they share one parser.
 
 ## License
