@@ -28,9 +28,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -80,6 +82,82 @@ COLOR_WARNING = 0xE53935   # gale / storm / hurricane force / special marine war
 COLOR_ADVISORY = 0xFB8C00  # small craft advisory, dense fog, watches
 COLOR_NORMAL = 0x1E88E5    # nothing in effect
 COLOR_ERROR = 0x757575     # fetch/parse problem
+
+# ---- Logging ---------------------------------------------------------------
+# Standard library logging. Every line has a time, a level and the logger name; the
+# facts about a run are key=value fields (or JSON keys with LOG_FORMAT=json), e.g.
+#   2026-12-13 06:15:02 INFO  marinewx.discord built zones_ok=5 zones_failed=0 alerts=ok ...
+# Settings come from the environment: LOG_LEVEL (DEBUG, INFO, WARNING, ERROR; default
+# INFO) and LOG_FORMAT (text or json; default text). Logs go to stderr; the dry-run JSON
+# goes to stdout, so the two never mix.
+
+log = logging.getLogger("marinewx.discord")
+
+# Webhook URLs are secrets. post_to_all never logs them; this filter is a second guard
+# that blanks any that slip into a log line anyway (in a message or an exception).
+_WEBHOOK_URL = re.compile(r"https?://\S*/api/webhooks/\S+")
+
+
+class RedactWebhooks(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = _WEBHOOK_URL.sub("<webhook>", record.getMessage())
+        record.args = None
+        if record.exc_info and record.exc_info[1] is not None:
+            record.exc_text = _WEBHOOK_URL.sub(
+                "<webhook>", logging.Formatter().formatException(record.exc_info))
+            record.exc_info = None
+        return True
+
+
+def _fields(record: logging.LogRecord) -> dict:
+    return getattr(record, "fields", None) or {}
+
+
+class TextFormatter(logging.Formatter):
+    """'2026-12-13 06:15:02 INFO  marinewx.discord message key=value ...'"""
+
+    def __init__(self):
+        super().__init__("%(asctime)s %(levelname)-5s %(name)s %(message)s", "%Y-%m-%d %H:%M:%S")
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        extra = " ".join(f"{k}={_quote(v)}" for k, v in _fields(record).items())
+        if extra:
+            first, sep, rest = text.partition("\n")     # keep fields on the first line
+            text = f"{first} {extra}{sep}{rest}"
+        return text
+
+
+def _quote(v) -> str:
+    """Bare when safe, else a JSON string, so quotes inside a value can't break the line."""
+    v = str(v)
+    return json.dumps(v) if (v == "" or any(c in v for c in ' "=\\')) else v
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line, for log tools: time, level, logger, msg, plus the fields."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        out = {"time": datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="seconds"),
+               "level": record.levelname, "logger": record.name, "msg": record.getMessage(),
+               **_fields(record)}
+        if record.exc_text or record.exc_info:
+            out["error"] = record.exc_text or self.formatException(record.exc_info)
+        return json.dumps(out, ensure_ascii=False, default=str)
+
+
+def setup_logging(level: str | None = None, fmt: str | None = None, stream=None) -> None:
+    """Configure the marinewx loggers once, from arguments or LOG_LEVEL / LOG_FORMAT."""
+    level = (level or os.environ.get("LOG_LEVEL") or "INFO").upper()
+    fmt = (fmt or os.environ.get("LOG_FORMAT") or "text").lower()
+    handler = logging.StreamHandler(stream or sys.stderr)
+    handler.setFormatter(JsonFormatter() if fmt == "json" else TextFormatter())
+    handler.addFilter(RedactWebhooks())
+    root = logging.getLogger("marinewx")
+    root.handlers[:] = [handler]
+    root.setLevel(getattr(logging, level, logging.INFO))
+    root.propagate = False
+
 
 # ---- Fetch -----------------------------------------------------------------
 
@@ -347,21 +425,37 @@ def build_all_embeds(n_periods: int, fetch=None, get_alerts=None, now: datetime 
     try:
         by_zone = hazards_by_zone(get_alerts(), now)
     except Exception as e:
-        print(f"NWS alerts failed ({type(e).__name__}: {e}); using forecast headlines.",
-              file=sys.stderr)
+        log.warning("NWS alerts failed; showing forecast headlines instead",
+                    extra={"fields": {"error": f"{type(e).__name__}: {e}"}})
         by_zone = None
 
-    embeds, failures = [], 0
+    embeds, failures, issued = [], 0, {}
     for zone, label in ZONES:
         try:
             fc = parse_zone_forecast(fetch(zone))
             hz = None if by_zone is None else by_zone.get(zone, [])
             embeds.append(build_embed(zone, label, fc, n_periods, hz, now))
+            issued[zone] = fc["issued"]
+            log.debug("zone parsed", extra={"fields": {
+                "zone": zone, "issued": fc["issued"], "periods": len(fc["periods"]),
+                "hazards": ",".join(h["event"] for h in hz) if hz else "none"}})
         except Exception as e:  # one bad zone shouldn't sink the whole post
             failures += 1
-            print(f"[{zone}] {type(e).__name__}: {e}", file=sys.stderr)
+            log.error("zone failed", extra={"fields": {
+                "zone": zone, "error": f"{type(e).__name__}: {e}"}})
             embeds.append(error_embed(zone, label, e))
     embeds.append(beach_embed(by_zone, now))
+
+    beach = (None if by_zone is None else
+             sorted({h["event"] for z, _ in BEACH_ZONES for h in by_zone.get(z, [])
+                     if h["event"] in BEACH_EVENTS}))
+    log.info("built", extra={"fields": {
+        "zones_ok": len(ZONES) - failures, "zones_failed": failures,
+        "alerts": "ok" if by_zone is not None else "failed",
+        "marine_hazards": sum(len(by_zone.get(z, [])) for z, _ in ZONES) if by_zone else 0,
+        "beach": "unavailable" if beach is None else (",".join(beach) or "none"),
+        "issued": "; ".join(sorted(set(issued.values()))),
+    }})
 
     # Keep the whole message under Discord's 6000-char limit
     total = sum(len(e.get("title", "")) + len(e.get("description", "")) for e in embeds)
@@ -414,11 +508,17 @@ def post_to_all(webhooks: list[str], embeds: list, post=None) -> list[str]:
     post = post or post_to_discord
     failed = []
     for n, url in enumerate(webhooks, start=1):
+        start = time.monotonic()
         try:
             post(url, embeds)
+            log.info("posted", extra={"fields": {
+                "webhook": n, "seconds": round(time.monotonic() - start, 2)}})
         except Exception as e:
             reason = str(e).replace(url, "<webhook>")
             failed.append(f"webhook #{n} failed: {type(e).__name__}: {reason}")
+            log.error("post failed", extra={"fields": {
+                "webhook": n, "seconds": round(time.monotonic() - start, 2),
+                "error": f"{type(e).__name__}: {reason}"}})
     return failed
 
 
@@ -429,12 +529,16 @@ def main() -> int:
     ap.add_argument("--samples", metavar="DIR",
                     help="use saved NWS files (DIR/anz*.txt, DIR/alerts.json) instead of fetching")
     args = ap.parse_args()
+    setup_logging()
+    started = time.monotonic()
 
     webhooks = webhook_urls()
     if not webhooks and not args.dry_run:
-        print("Set DISCORD_WEBHOOK_URL or DISCORD_WEBHOOK_URLS (or use --dry-run).",
-              file=sys.stderr)
+        log.error("no webhook: set DISCORD_WEBHOOK_URL or DISCORD_WEBHOOK_URLS (or use --dry-run)")
         return 2
+    log.info("run started", extra={"fields": {
+        "mode": "dry-run" if args.dry_run else "post", "webhooks": len(webhooks),
+        "periods": args.periods, "source": args.samples or "nws"}})
 
     kw = {}
     if args.samples:
@@ -445,20 +549,22 @@ def main() -> int:
               "now": datetime.fromisoformat(alerts["updated"])}
     embeds, failures = build_all_embeds(args.periods, **kw)
 
+    def done(result: str, code: int, **fields) -> int:
+        level = logging.INFO if code == 0 else logging.ERROR
+        log.log(level, "run finished", extra={"fields": {
+            "result": result, **fields, "seconds": round(time.monotonic() - started, 2),
+            "exit": code}})
+        return code
+
     if args.dry_run:
         print(json.dumps(embeds, indent=2, ensure_ascii=False))
-    elif failures < len(ZONES):
-        failed = post_to_all(webhooks, embeds)
-        for line in failed:
-            print(line, file=sys.stderr)
-        print(f"Posted {len(ZONES) - failures}/{len(ZONES)} zones, plus beach hazards, "
-              f"to {len(webhooks) - len(failed)} of {len(webhooks)} webhook(s).")
-        if failed:
-            return 1
-    else:
-        print("All zones failed; nothing posted.", file=sys.stderr)
-        return 1
-    return 0
+        return done("dry-run", 0)
+    if failures == len(ZONES):
+        return done("nothing posted: all zones failed", 1)
+    failed = post_to_all(webhooks, embeds)
+    ok = len(webhooks) - len(failed)
+    result = "ok" if not failed else ("partial" if ok else "all webhooks failed")
+    return done(result, 1 if failed else 0, webhooks_ok=ok, webhooks_failed=len(failed))
 
 
 if __name__ == "__main__":

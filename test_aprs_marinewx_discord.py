@@ -6,6 +6,7 @@ Standard library only, no network:
 """
 
 import json
+import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -185,6 +186,80 @@ class Limits(unittest.TestCase):
         self.assertIn("11 embeds (max 10)", check_limits({"embeds": [{}] * 11}))
         self.assertIn("embed 1: title over 256 characters", check_limits({"embeds": [{"title": "x" * 257}]}))
         self.assertIn("empty message", check_limits({}))
+
+
+class Logging(unittest.TestCase):
+    def capture(self, fmt="text", level="DEBUG"):
+        import io
+        from aprs_marinewx_discord import setup_logging
+        buf = io.StringIO()
+        setup_logging(level, fmt, buf)
+        self.addCleanup(setup_logging, "WARNING", "text")
+        return buf
+
+    def test_text_line_has_time_level_and_fields(self):
+        import logging
+        buf = self.capture()
+        logging.getLogger("marinewx.discord").info("posted", extra={"fields": {"webhook": 1, "seconds": 0.3}})
+        self.assertRegex(buf.getvalue(),
+                         r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d INFO  marinewx.discord posted webhook=1 seconds=0.3\n$")
+
+    def test_text_values_with_quotes_stay_parseable(self):
+        import logging
+        buf = self.capture()
+        logging.getLogger("marinewx.discord").error("x", extra={"fields": {"error": 'HTTP 404: {"code": 1}'}})
+        self.assertIn('error="HTTP 404: {\\"code\\": 1}"', buf.getvalue())
+
+    def test_json_lines(self):
+        import logging
+        buf = self.capture("json")
+        logging.getLogger("marinewx.discord").warning("alerts failed", extra={"fields": {"error": "down"}})
+        rec = json.loads(buf.getvalue())
+        self.assertEqual((rec["level"], rec["msg"], rec["error"]), ("WARNING", "alerts failed", "down"))
+        self.assertIn("time", rec)
+
+    def test_webhook_urls_never_reach_the_log(self):
+        import logging
+        buf = self.capture()
+        lg = logging.getLogger("marinewx.discord")
+        lg.error("oops %s", A)
+        try:
+            raise ValueError(f"bad url {B}")
+        except ValueError:
+            lg.exception("crashed")
+        out = buf.getvalue()
+        self.assertNotIn("aaa", out)
+        self.assertNotIn("bbb", out)
+        self.assertEqual(out.count("<webhook>"), 2)
+
+    def test_post_to_all_logs_each_webhook(self):
+        def post(url, embeds):
+            if url == B:
+                raise RuntimeError("Discord returned HTTP 404: Unknown Webhook")
+        with self.assertLogs("marinewx.discord", "INFO") as cm:
+            post_to_all([A, B], [], post)
+        self.assertEqual([r.getMessage() for r in cm.records], ["posted", "post failed"])
+        self.assertEqual(cm.records[1].fields["webhook"], 2)
+        self.assertEqual(cm.records[1].levelname, "ERROR")
+
+    def test_whole_run_summary(self):
+        """The script end to end: logs on stderr, exit code, nothing secret."""
+        import os
+        import subprocess
+        from fake_discord import FakeDiscord
+        fake = FakeDiscord(fail=[2], quiet=True)
+        fake.start(port=0)
+        self.addCleanup(fake.stop)
+        env = {**os.environ, "DISCORD_WEBHOOK_URL": "", "LOG_FORMAT": "json", "LOG_LEVEL": "INFO",
+               "DISCORD_WEBHOOK_URLS": f"{fake.url(1)} {fake.url(2)}"}
+        r = subprocess.run([sys.executable, "aprs_marinewx_discord.py", "--samples", str(SAMPLES)],
+                           cwd=Path(__file__).parent, env=env, capture_output=True, text=True, timeout=60)
+        lines = [json.loads(l) for l in r.stderr.splitlines()]
+        self.assertEqual([l["msg"] for l in lines],
+                         ["run started", "built", "posted", "post failed", "run finished"])
+        self.assertEqual((lines[-1]["result"], lines[-1]["exit"], r.returncode), ("partial", 1, 1))
+        self.assertEqual(lines[1]["zones_ok"], 5)
+        self.assertNotIn("/api/webhooks/", r.stderr)
 
 
 if __name__ == "__main__":

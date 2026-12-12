@@ -5,7 +5,7 @@ This runs everything except the iGate on a Linux server:
 | What | How | Needs the tunnel? |
 |------|-----|-------------------|
 | APRS bot | systemd service, always on | no |
-| Discord post | cron, 6:15 AM and 4:15 PM | no |
+| Discord post | cron, 6:15 AM and 4:30 PM | no |
 | APRS bulletins (RF and APRS-IS) | cron, 6:20 AM and 4:20 PM | **yes**: the iGate is on your home network |
 
 The bulletin script reaches the iGate through a Cloudflare Tunnel, so you don't need to open any port at home or on the server:
@@ -125,7 +125,7 @@ crontab -l                                              # check
 
 If the Discord post currently runs from AWS Lambda, turn off its EventBridge schedule, or each post will appear twice.
 
-Logs are in `~/logs/discord.log` and `~/logs/bulletins.log`. Each run adds a date line and a few lines of output, so they grow slowly.
+Logs are in `~/logs/discord.log` and `~/logs/bulletins.log`. Each Discord run adds about five timestamped lines; `grep "run finished" ~/logs/discord.log` shows every run's result. See "Logs" in the main README for the format and the `LOG_LEVEL` / `LOG_FORMAT` settings.
 
 ## Updating
 

@@ -69,6 +69,25 @@ python3 aprs_marinewx_discord.py --periods 3   # post 3 forecast periods per zon
 python3 aprs_marinewx_discord.py --dry-run --samples samples   # offline, from the saved files
 ```
 
+### Logs
+
+Each run writes a few log lines to stderr: when it started, what it built, the result for each webhook, and a summary with the exit code. Every line has a time, a level and `key=value` facts:
+
+```text
+2026-12-13 06:15:02 INFO  marinewx.discord run started mode=post webhooks=2 periods=2 source=nws
+2026-12-13 06:15:03 INFO  marinewx.discord built zones_ok=5 zones_failed=0 alerts=ok marine_hazards=5 beach=none issued="403 AM EST Sun Dec 13 2026; 130 AM EST Sun Dec 13 2026"
+2026-12-13 06:15:03 INFO  marinewx.discord posted webhook=1 seconds=0.31
+2026-12-13 06:15:03 ERROR marinewx.discord post failed webhook=2 seconds=0.12 error="RuntimeError: Discord returned HTTP 404: ..."
+2026-12-13 06:15:03 ERROR marinewx.discord run finished result=partial webhooks_ok=1 webhooks_failed=1 seconds=1.4 exit=1
+```
+
+- `LOG_LEVEL=DEBUG` adds a line per zone: its issue time, number of periods and hazards. `WARNING` keeps only problems.
+- `LOG_FORMAT=json` writes one JSON object per line instead, for log tools such as CloudWatch Logs Insights, Loki or `jq`.
+- Webhook URLs never appear in the logs. Webhooks are named by number (`webhook=2`), and any URL that slips into a message is replaced with `<webhook>`.
+- To find problems in a cron log: `grep -E "ERROR|WARNING" ~/logs/discord.log`. To see each run's result: `grep "run finished" ~/logs/discord.log`.
+
+With `--dry-run`, the message JSON goes to stdout and the logs to stderr, so they don't mix.
+
 ### Try it without a real Discord channel
 
 `fake_discord.py` pretends to be Discord, on your computer only. It prints each post roughly as Discord shows it, and checks Discord's size limits (10 embeds, 6000 characters across embeds, and so on), answering with an error as Discord would when one is broken.

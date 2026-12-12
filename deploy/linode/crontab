@@ -9,9 +9,11 @@ SHELL=/bin/bash
 APP=/home/marinewx/aprs_nynj_marinewx
 LOGS=/home/marinewx/logs
 
-# Discord post at 6:15 AM and 4:15 PM. If you move this here from AWS Lambda,
+# Discord post at 6:15 AM and 4:30 PM (NWS Mount Holly issues at 4:03 AM/PM).
+# The script timestamps its own log lines; set LOG_FORMAT=json in .env for JSON. If you move this here from AWS Lambda,
 # turn off the Lambda's EventBridge schedule, or every post will appear twice.
-15 6,16 * * * cd $APP && set -a && . ./.env && set +a && { date; /usr/bin/python3 aprs_marinewx_discord.py; } >> $LOGS/discord.log 2>&1
+15 6 * * *  cd $APP && set -a && . ./.env && set +a && /usr/bin/python3 aprs_marinewx_discord.py >> $LOGS/discord.log 2>&1
+30 16 * * * cd $APP && set -a && . ./.env && set +a && /usr/bin/python3 aprs_marinewx_discord.py >> $LOGS/discord.log 2>&1
 
 # APRS bulletins at 6:20 AM and 4:20 PM, through the Cloudflare tunnel to the home
 # iGate (RF and APRS-IS). Needs cloudflared-kiss.service running, and APRS_CALLSIGN

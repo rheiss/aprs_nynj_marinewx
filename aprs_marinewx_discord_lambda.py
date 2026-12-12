@@ -14,9 +14,15 @@ Event (all optional):
   {"dry_run": true}    build the embeds and return them without posting
 """
 
+import logging
 import os
 
-from aprs_marinewx_discord import ZONES, build_all_embeds, post_to_all, webhook_urls
+from aprs_marinewx_discord import ZONES, build_all_embeds, post_to_all, setup_logging, webhook_urls
+
+# Lambda sends stderr to CloudWatch Logs. LOG_LEVEL and LOG_FORMAT work here too;
+# LOG_FORMAT=json makes the lines searchable with CloudWatch Logs Insights.
+setup_logging()
+log = logging.getLogger("marinewx.lambda")
 
 
 def lambda_handler(event, context):
@@ -36,11 +42,10 @@ def lambda_handler(event, context):
     if dry_run:
         return {"posted": False, "ok": ok, "failed": failures, "embeds": embeds}
 
-    failed = post_to_all(webhooks, embeds)
-    for line in failed:
-        print(line)                                   # -> CloudWatch Logs
+    failed = post_to_all(webhooks, embeds)           # logs each webhook's result
     posted = len(webhooks) - len(failed)
-    print(f"Posted {ok}/{len(ZONES)} zones to {posted} of {len(webhooks)} webhook(s).")
+    log.info("run finished", extra={"fields": {
+        "zones_ok": ok, "webhooks_ok": posted, "webhooks_failed": len(failed)}})
     if failed:   # after trying them all, so one bad webhook doesn't block the others
         raise RuntimeError(f"Posted to {posted} of {len(webhooks)} webhooks; " + "; ".join(failed))
     return {"posted": True, "ok": ok, "failed": failures, "webhooks": posted}

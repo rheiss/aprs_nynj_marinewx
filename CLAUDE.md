@@ -15,6 +15,8 @@ A small hobby project. It pulls NWS coastal marine forecasts for New York Harbor
 - `deploy/linode/`: how the owner runs it on a Linode: systemd units for the bot and for `cloudflared access tcp` (127.0.0.1:8001 on the server, carried through Cloudflare Access to the home iGate's KISS port), a crontab for the Discord post and bulletins, and a step-by-step README. Placeholders only; the real tunnel hostname, service token and passcode live on the server.
 - `samples/`: real NWS zone files and an alerts response (`alerts.json`, its `updated` time is used as "now" in `--samples` mode) saved on 2026-12-12. They include a Small Craft Advisory and a Gale Watch headline that wraps onto two lines. Use them to test parser changes without the network.
 
+- Logging (Discord script and Lambda): stdlib `logging` under the `marinewx` logger, set up by `setup_logging()` from LOG_LEVEL / LOG_FORMAT (text or json) to stderr. Facts go in `extra={"fields": {...}}`, not in the message text. `RedactWebhooks` blanks any webhook URL; still never put a URL in a log call. A run logs: run started, built, posted / post failed per webhook, run finished (result, exit).
+
 ## Working here
 
 - Keep it simple: plain scripts, no frameworks, and no third-party packages unless the owner asks for one.
