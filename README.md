@@ -21,7 +21,8 @@ Each zone becomes a Discord embed with the NWS headlines (advisories, watches an
 | `aprs_marinewx_discord.py` | Fetches the forecasts and posts them to Discord through a webhook. |
 | `aprs_marinewx_discord_lambda.py` | AWS Lambda version. It posts the same forecasts to Discord, reusing the code in `aprs_marinewx_discord.py`. |
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
-| `samples/` | Real NWS forecast files, saved for testing the parser without the network. |
+| `test_aprs_marinewx_lora.py` | Tests for the RF bulletin text: real NWS wording, hazard times, length limits. Run `python3 -m unittest -v`. |
+| `samples/` | Real NWS forecast files and an alerts response (`alerts.json`), saved for testing without the network. |
 
 ## Setup
 
@@ -62,7 +63,15 @@ APRS_CALLSIGN=YOURCALL-10 python3 aprs_marinewx_lora.py --send --kiss-tcp 192.16
 APRS_CALLSIGN=YOURCALL-10 python3 aprs_marinewx_lora.py --send --kiss-serial /dev/ttyUSB0   # needs pyserial
 ```
 
-The script sends one APRS group bulletin per zone, addressed `BLN1MWX` to `BLN5MWX`, each at most 67 characters, for example `SandyHk-Manasq SCA til 11A;GaleWtch Mon. NW15-20G25 3-5ft`. It transmits only when you add `--send`, and it refuses to transmit under `N0CALL`. **You need an amateur radio license to transmit.** Keep bulletins infrequent: once or twice a day, after each NWS issuance, is plenty.
+The script sends one APRS group bulletin per zone, addressed `BLN1MWX` to `BLN5MWX`, each at most 67 characters, for example `SandyHk-Manasq SCA til 11A;GaleWtch fm Mon 1P. NW15-20G25 3-5ft`.
+
+- **Hazards** (advisories, watches and warnings) come from the NWS alerts service at `api.weather.gov`, not from the forecast text. That gives the official hazard name and its real start and end times, and cancelled or expired alerts are left out. The most severe hazard comes first. If the alerts service can't be reached, a zone whose forecast has headlines says `Hazards:see NWS` instead.
+- **Wind and seas** are the worst case for the first forecast period. For example, "NW winds 10 to 15 kt, increasing to 25 to 30 kt with gusts up to 40 kt" becomes `NW10-30G40`. If the wording can't be read, the bulletin says `see NWS` instead of guessing.
+- **Too long for 67 characters?** Whole items are dropped (seas, then wind, then the least severe hazards, marked `more`) so a number is never cut in half.
+
+Run the tests after any change to the bulletin code: `python3 -m unittest -v`. They need no network.
+
+The script transmits only when you add `--send`, and it refuses to transmit under `N0CALL`. **You need an amateur radio license to transmit.** Keep bulletins infrequent: once or twice a day, after each NWS issuance, is plenty.
 
 #### Sending through a CA2RXU LoRa APRS iGate (RF and APRS-IS)
 

@@ -1,0 +1,72 @@
+{
+ "type": "FeatureCollection",
+ "updated": "2026-12-12T17:00:00+00:00",
+ "features": [
+  {
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.5293b1864014c29cfd3be4cc7f29ca5575aa4397.001.2",
+    "event": "Gale Watch",
+    "status": "Actual",
+    "messageType": "Update",
+    "onset": "2026-12-14T13:00:00-05:00",
+    "effective": "2026-12-12T11:18:00-05:00",
+    "ends": "2026-12-15T03:00:00-05:00",
+    "expires": "2026-12-13T00:30:00-05:00",
+    "geocode": {
+     "SAME": [
+      "073450",
+      "073451",
+      "073452",
+      "073453"
+     ],
+     "UGC": [
+      "ANZ450",
+      "ANZ451",
+      "ANZ452",
+      "ANZ453"
+     ]
+    },
+    "parameters": {
+     "VTEC": [
+      "/O.CON.KPHI.GL.A.0017.261214T1800Z-261215T0800Z/"
+     ]
+    },
+    "senderName": "NWS Mount Holly NJ",
+    "headline": "Gale Watch issued December 12 at 11:18AM EST until December 15 at 3:00AM EST by NWS Mount Holly NJ"
+   }
+  },
+  {
+   "properties": {
+    "id": "urn:oid:2.49.0.1.840.0.8ec0847224f10f7dd64dda2495e781da42c1cb9c.002.1",
+    "event": "Gale Watch",
+    "status": "Actual",
+    "messageType": "Alert",
+    "onset": "2026-12-14T16:00:00-05:00",
+    "effective": "2026-12-12T01:28:00-05:00",
+    "ends": "2026-12-15T06:00:00-05:00",
+    "expires": "2026-12-12T14:30:00-05:00",
+    "geocode": {
+     "SAME": [
+      "073331",
+      "073335",
+      "073338",
+      "073345"
+     ],
+     "UGC": [
+      "ANZ331",
+      "ANZ335",
+      "ANZ338",
+      "ANZ345"
+     ]
+    },
+    "parameters": {
+     "VTEC": [
+      "/O.NEW.KOKX.GL.A.0020.261214T2100Z-261215T1100Z/"
+     ]
+    },
+    "senderName": "NWS Upton NY",
+    "headline": "Gale Watch issued December 12 at 1:28AM EST until December 15 at 6:00AM EST by NWS Upton NY"
+   }
+  }
+ ]
+}

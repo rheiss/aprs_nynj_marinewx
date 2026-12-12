@@ -4,7 +4,7 @@ aprs_marinewx_lora.py - Send short NWS marine forecast bulletins over RF via a
 LoRa APRS device (or any APRS TNC) that speaks KISS, over TCP or USB serial.
 
 One APRS group bulletin per zone, e.g. (addressee BLN1MWX):
-  :BLN1MWX  :SandyHk-Manasq SCA til 11A;GaleWtch Mon. NW15-20G25 3-5ft
+  :BLN2MWX  :SandyHk-Manasq SCA til 11A;GaleWtch fm Mon 1P. NW15-20G25 3-5ft
 
 Usage:
   python3 aprs_marinewx_lora.py                                  # preview only, nothing sent
@@ -20,14 +20,17 @@ TCP needs nothing extra.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import socket
 import sys
 import time
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
-from aprs_marinewx_discord import ZONES, fetch_zone_text, parse_zone_forecast
+from aprs_marinewx_discord import USER_AGENT, ZONES, fetch_zone_text, parse_zone_forecast
 
 APRS_MAX = 67  # max APRS message text length
 TOCALL = "APZMWX"  # APZxxx = experimental software identifier
@@ -42,65 +45,208 @@ SHORT = {
     "ANZ453": "GrtEgg-CapeMay",
 }
 
-# Headline type -> abbreviation. Checked in order; warnings first.
-HAZARDS = [
-    ("hurricane force wind warning", "HURR FORCE WRN"),
-    ("storm warning", "STORM WRN"),
-    ("gale warning", "GALE WRN"),
-    ("special marine warning", "SPCL MARINE WRN"),
-    ("hazardous seas warning", "HAZ SEAS WRN"),
-    ("small craft advisory", "SCA"),
-    ("dense fog advisory", "FogAdv"),
-    ("gale watch", "GaleWtch"),
-    ("storm watch", "StormWtch"),
-]
-DAYS = {d: d[:3].title() for d in
-        ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")}
+# Official NWS event names (api.weather.gov "event") -> abbreviation.
+# Warnings stay in capitals so they stand out on a radio's screen.
+EVENTS = {
+    "Hurricane Force Wind Warning": "HURR FORCE WND WRN",
+    "Hurricane Force Wind Watch": "HurrFrcWndWtch",
+    "Hurricane Warning": "HURRICANE WRN",
+    "Hurricane Watch": "HurrWtch",
+    "Tropical Storm Warning": "TROP STORM WRN",
+    "Tropical Storm Watch": "TropStmWtch",
+    "Storm Surge Warning": "SURGE WRN",
+    "Storm Surge Watch": "SurgeWtch",
+    "Extreme Wind Warning": "EXTREME WIND WRN",
+    "Storm Warning": "STORM WRN",
+    "Storm Watch": "StormWtch",
+    "Gale Warning": "GALE WRN",
+    "Gale Watch": "GaleWtch",
+    "Special Marine Warning": "SPCL MARINE WRN",
+    "Hazardous Seas Warning": "HAZ SEAS WRN",
+    "Hazardous Seas Watch": "HazSeasWtch",
+    "Heavy Freezing Spray Warning": "HVY FRZ SPRAY WRN",
+    "Heavy Freezing Spray Watch": "HvyFrzSprayWtch",
+    "Freezing Spray Advisory": "FrzSprayAdv",
+    "Tsunami Warning": "TSUNAMI WRN",
+    "Tsunami Watch": "TsunamiWtch",
+    "Tsunami Advisory": "TsunamiAdv",
+    "Small Craft Advisory": "SCA",
+    "Brisk Wind Advisory": "BriskWndAdv",
+    "Dense Fog Advisory": "FogAdv",
+    "Dense Smoke Advisory": "SmokeAdv",
+    "Low Water Advisory": "LowWaterAdv",
+    "Marine Weather Statement": "MarineStmt",
+}
+ALERTS_URL = "https://api.weather.gov/alerts/active?zone={zones}"
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+# ---- Hazards (NWS alerts API) ----------------------------------------------
+
+
+def fetch_alerts(zones: list[str], timeout: int = 20) -> dict:
+    req = urllib.request.Request(
+        ALERTS_URL.format(zones=",".join(zones)),
+        headers={"User-Agent": USER_AGENT, "Accept": "application/geo+json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def _when(iso: str | None) -> datetime | None:
+    return datetime.fromisoformat(iso) if iso else None
+
+
+def abbreviate_event(event: str) -> str:
+    """Known events use the table; any other official name is shortened word by word,
+    so an unfamiliar hazard is still named correctly rather than guessed."""
+    if event in EVENTS:
+        return EVENTS[event]
+    words = event.replace("Warning", "WRN").replace("Watch", "Wtch") \
+                 .replace("Advisory", "Adv").replace("Statement", "Stmt")
+    return words.upper() if "WRN" in words else words.replace(" ", "")
+
+
+def _rank(event: str) -> int:
+    return 0 if "Warning" in event else 1 if "Watch" in event else 2 if "Advisory" in event else 3
+
+
+def hazards_by_zone(alerts: dict, now: datetime) -> dict[str, list[dict]]:
+    """{zone: [{event, onset, ends}, ...]}, most severe first. Drops anything that is
+    not a real, current alert: tests, cancellations, and alerts that have ended."""
+    out: dict[str, dict[str, dict]] = {}
+    for feat in alerts.get("features", []):
+        p = feat.get("properties", {})
+        vtec = (p.get("parameters") or {}).get("VTEC") or []
+        if p.get("status") != "Actual" or p.get("messageType") == "Cancel":
+            continue
+        if any(v[3:6] in ("CAN", "EXP") for v in vtec):
+            continue
+        hz = {"event": p["event"],
+              "onset": _when(p.get("onset") or p.get("effective")),
+              "ends": _when(p.get("ends"))}   # None = until further notice
+        if hz["ends"] and hz["ends"] <= now:
+            continue
+        for ugc in (p.get("geocode") or {}).get("UGC", []):
+            seen = out.setdefault(ugc, {})
+            old = seen.get(hz["event"])        # same event twice: keep the earlier one
+            if old is None or (hz["onset"] or now) < (old["onset"] or now):
+                seen[hz["event"]] = hz
+    return {z: sorted(v.values(), key=lambda h: (_rank(h["event"]), h["onset"] or now))
+            for z, v in out.items()}
+
+
+def short_time(dt: datetime, now: datetime) -> str:
+    """'11A' today, 'Mon 1P' on another day, '1130A' when not on the hour (local time)."""
+    hour = dt.hour % 12 or 12
+    t = f"{hour}{dt.minute:02d}" if dt.minute else f"{hour}"
+    t += "A" if dt.hour < 12 else "P"
+    if dt.date() == now.astimezone(dt.tzinfo).date():
+        return t
+    return f"{WEEKDAYS[dt.weekday()]} {t}"
+
+
+def format_hazard(hz: dict, now: datetime) -> str:
+    name = abbreviate_event(hz["event"])
+    if hz["onset"] and hz["onset"] > now:
+        return f"{name} fm {short_time(hz['onset'], now)}"
+    if hz["ends"]:
+        return f"{name} til {short_time(hz['ends'], now)}"
+    return name
+
+
+# ---- Wind and seas (forecast text) -----------------------------------------
+
+_DIRECTION = re.compile(r"\b(N|NNE|NE|ENE|E|ESE|SE|SSE|S|SSW|SW|WSW|W|WNW|NW|NNW|Variable)\b")
+_KT = re.compile(r"(gusts (?:up )?to )?(\d+)(?: to (\d+))? kt", re.I)
+_FT = re.compile(r"(\d+)(?: to (\d+))? (?:ft|foot|feet)\b", re.I)
+_SEAS = re.compile(r"(seas|waves)\b", re.I)
+
+
+def wind_seas(text: str) -> list[str]:
+    """
+    Worst case for the period, e.g. 'NW winds 10 to 15 kt, increasing to 25 to 30 kt
+    with gusts up to 40 kt. Seas 3 to 5 ft, building to 8 to 11 ft.' -> ['NW10-30G40', '3-11ft'].
+    Returns ['see NWS'] when the text mentions wind or seas in a way it can't read.
+    """
+    sentences = [s.strip() for s in re.split(r"\.(?:\s+|$)", text) if s.strip()]
+    sentences = [s for s in sentences if not s.lower().startswith("wave detail")]
+    wind = [s for s in sentences if re.search(r"\bwinds?\b|\bkt\b", s, re.I) and not _SEAS.match(s)]
+    seas = [s for s in sentences if _SEAS.match(s)]
+
+    out, unsure = [], False
+    if wind:
+        first, top, gusts = None, 0, []
+        for s in wind:
+            for gust, a, b in _KT.findall(s):
+                if gust:
+                    gusts.append(int(b or a))
+                else:
+                    first = int(a) if first is None else first
+                    top = max(top, int(b or a))
+        d = _DIRECTION.search(wind[0])
+        d = "VRB" if d is None or d.group(1) == "Variable" else d.group(1)
+        if first is not None:
+            out.append(f"{d}{first}" + (f"-{top}" if top != first else "")
+                       + (f"G{max(gusts)}" if gusts else ""))
+        elif re.search(r"light and variable", " ".join(wind), re.I):
+            out.append("LtVrb")
+        else:
+            unsure = True
+    if seas:
+        nums = [(int(a), int(b or a)) for s in seas for a, b in _FT.findall(s)]
+        if nums:
+            lo, hi = nums[0][0], max(h for _, h in nums)
+            out.append(f"{lo}-{hi}ft" if hi != lo else f"{lo}ft")
+        else:
+            unsure = True
+    if unsure or not out:
+        out.append("see NWS")
+    return out
 
 
 # ---- Build bulletin text ---------------------------------------------------
 
 
-def abbreviate_headline(h: str) -> str:
-    low = h.lower()
-    name = next((abbr for key, abbr in HAZARDS if key in low), None)
-    if name is None:
-        return "NWS Hdln"  # unknown type: still flag that something is in effect
-    if m := re.search(r"until (\d{1,2}) (am|pm)", low):
-        return f"{name} til {m.group(1)}{m.group(2)[0].upper()}"
-    if m := re.search(r"from (\w+)", low):
-        return f"{name} {DAYS.get(m.group(1), m.group(1)[:3].title())}"
-    return name
+def bulletin_text(zone: str, fc: dict, hazards: list[dict] | None, now: datetime) -> str:
+    """
+    One line, at most 67 ASCII characters: zone, hazards (most severe first), wind/seas.
+    hazards=None means the alerts lookup failed: say so instead of guessing from text.
+    When it doesn't fit, whole items are dropped (seas, then wind, then the least severe
+    hazards) so a number is never cut in half.
+    """
+    head = SHORT.get(zone, zone)
+    if hazards is None:
+        hz = ["Hazards:see NWS"] if fc["headlines"] else []
+    else:
+        hz = [format_hazard(h, now) for h in hazards]
+    ws = wind_seas(fc["periods"][0][1]) if fc["periods"] else ["see NWS"]
+    more = False
+
+    def compose() -> str:
+        parts = [head]
+        if hz:
+            parts.append(";".join(hz + (["more"] if more else [])) + ".")
+        parts += ws
+        return " ".join(parts).encode("ascii", "ignore").decode()
+
+    text = compose()
+    while len(text) > APRS_MAX:
+        if ws:
+            ws.pop()
+        elif len(hz) > 1:
+            hz.pop()
+            more = True
+        else:
+            return text[: APRS_MAX - 1] + "~"
+        text = compose()
+    return text
 
 
-def wind_seas(text: str) -> str:
-    """'NW winds 15 to 20 kt with gusts up to 25 kt ... Seas 3 to 5 ft' -> 'NW15-20G25 3-5ft'."""
-    out = []
-    w = re.search(r"\b([NSEW]{1,3}|Variable) winds (\d+)(?: to (\d+))? kt"
-                  r"(?: with gusts up to (\d+) kt)?", text)
-    if w:
-        d = "VRB" if w.group(1) == "Variable" else w.group(1)
-        out.append(d + w.group(2) + (f"-{w.group(3)}" if w.group(3) else "")
-                   + (f"G{w.group(4)}" if w.group(4) else ""))
-    s = re.search(r"\b(?:Seas|Waves) (?:around )?(\d+)(?: to (\d+))? (?:ft|foot)", text)
-    if s:
-        out.append(s.group(1) + (f"-{s.group(2)}" if s.group(2) else "") + "ft")
-    return " ".join(out)
-
-
-def bulletin_text(zone: str, fc: dict) -> str:
-    parts = [SHORT.get(zone, zone)]
-    if fc["headlines"]:
-        parts.append(";".join(abbreviate_headline(h) for h in fc["headlines"]) + ".")
-    if fc["periods"]:
-        parts.append(wind_seas(fc["periods"][0][1]))
-    text = " ".join(p for p in parts if p).encode("ascii", "ignore").decode()
-    # Hazards come before wind/seas, so trimming the end never drops a warning.
-    return text if len(text) <= APRS_MAX else text[: APRS_MAX - 1] + "~"
-
-
-def build_bulletins(fetch) -> list[str]:
-    """APRS info fields, one group bulletin per zone that parsed OK."""
+def build_bulletins(fetch, alerts: dict | None, now: datetime) -> list[str]:
+    """APRS info fields, one group bulletin per zone that parsed OK.
+    alerts=None (lookup failed) puts 'Hazards:see NWS' where the forecast has headlines."""
+    by_zone = hazards_by_zone(alerts, now) if alerts is not None else None
     out = []
     for n, (zone, _label) in enumerate(ZONES, start=1):
         try:
@@ -111,8 +257,9 @@ def build_bulletins(fetch) -> list[str]:
         if not fc["periods"]:
             print(f"[{zone}] skipped: no forecast periods parsed", file=sys.stderr)
             continue
+        hazards = None if by_zone is None else by_zone.get(zone, [])
         addressee = f"BLN{n}{GROUP}".ljust(9)
-        out.append(f":{addressee}:{bulletin_text(zone, fc)}")
+        out.append(f":{addressee}:{bulletin_text(zone, fc, hazards, now)}")
     return out
 
 
@@ -177,11 +324,23 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.samples:
+        # Offline: forecasts and alerts both come from the folder, and "now" is when the
+        # alerts were saved, so the preview is the same every time.
         fetch = lambda z: (Path(args.samples) / f"{z.lower()}.txt").read_text()  # noqa: E731
+        alerts_file = Path(args.samples) / "alerts.json"
+        alerts = json.loads(alerts_file.read_text()) if alerts_file.exists() else None
+        now = datetime.fromisoformat(alerts["updated"]) if alerts else datetime.now(timezone.utc)
     else:
         fetch = fetch_zone_text
+        now = datetime.now(timezone.utc)
+        try:
+            alerts = fetch_alerts([z for z, _ in ZONES])
+        except Exception as e:
+            alerts = None
+            print(f"NWS alerts lookup failed ({type(e).__name__}: {e}); "
+                  "zones with headlines will say 'Hazards:see NWS'.", file=sys.stderr)
 
-    bulletins = build_bulletins(fetch)
+    bulletins = build_bulletins(fetch, alerts, now)
     if not bulletins:
         print("No zones parsed; nothing to send.", file=sys.stderr)
         return 1
