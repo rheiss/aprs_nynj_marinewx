@@ -26,11 +26,11 @@ import re
 import socket
 import sys
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from aprs_marinewx_discord import USER_AGENT, ZONES, fetch_zone_text, parse_zone_forecast
+from aprs_marinewx_discord import (ZONES, fetch_alerts, fetch_zone_text,  # noqa: F401
+                                   hazards_by_zone, parse_zone_forecast)
 
 APRS_MAX = 67  # max APRS message text length
 TOCALL = "APZMWX"  # APZxxx = experimental software identifier
@@ -77,24 +77,10 @@ EVENTS = {
     "Low Water Advisory": "LowWaterAdv",
     "Marine Weather Statement": "MarineStmt",
 }
-ALERTS_URL = "https://api.weather.gov/alerts/active?zone={zones}"
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
-# ---- Hazards (NWS alerts API) ----------------------------------------------
-
-
-def fetch_alerts(zones: list[str], timeout: int = 20) -> dict:
-    req = urllib.request.Request(
-        ALERTS_URL.format(zones=",".join(zones)),
-        headers={"User-Agent": USER_AGENT, "Accept": "application/geo+json"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.load(resp)
-
-
-def _when(iso: str | None) -> datetime | None:
-    return datetime.fromisoformat(iso) if iso else None
+# ---- Hazards (alerts come from aprs_marinewx_discord) ----------------------
 
 
 def abbreviate_event(event: str) -> str:
@@ -105,35 +91,6 @@ def abbreviate_event(event: str) -> str:
     words = event.replace("Warning", "WRN").replace("Watch", "Wtch") \
                  .replace("Advisory", "Adv").replace("Statement", "Stmt")
     return words.upper() if "WRN" in words else words.replace(" ", "")
-
-
-def _rank(event: str) -> int:
-    return 0 if "Warning" in event else 1 if "Watch" in event else 2 if "Advisory" in event else 3
-
-
-def hazards_by_zone(alerts: dict, now: datetime) -> dict[str, list[dict]]:
-    """{zone: [{event, onset, ends}, ...]}, most severe first. Drops anything that is
-    not a real, current alert: tests, cancellations, and alerts that have ended."""
-    out: dict[str, dict[str, dict]] = {}
-    for feat in alerts.get("features", []):
-        p = feat.get("properties", {})
-        vtec = (p.get("parameters") or {}).get("VTEC") or []
-        if p.get("status") != "Actual" or p.get("messageType") == "Cancel":
-            continue
-        if any(v[3:6] in ("CAN", "EXP") for v in vtec):
-            continue
-        hz = {"event": p["event"],
-              "onset": _when(p.get("onset") or p.get("effective")),
-              "ends": _when(p.get("ends"))}   # None = until further notice
-        if hz["ends"] and hz["ends"] <= now:
-            continue
-        for ugc in (p.get("geocode") or {}).get("UGC", []):
-            seen = out.setdefault(ugc, {})
-            old = seen.get(hz["event"])        # same event twice: keep the earlier one
-            if old is None or (hz["onset"] or now) < (old["onset"] or now):
-                seen[hz["event"]] = hz
-    return {z: sorted(v.values(), key=lambda h: (_rank(h["event"]), h["onset"] or now))
-            for z, v in out.items()}
 
 
 def short_time(dt: datetime, now: datetime) -> str:

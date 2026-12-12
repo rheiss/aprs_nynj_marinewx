@@ -23,6 +23,8 @@ Cron example (6:15 AM daily, after the ~4 AM CWF issuance):
 No third-party packages required (Python 3.8+).
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -46,6 +48,27 @@ ZONES = [
 ZONE_URL = "https://tgftp.nws.noaa.gov/data/forecasts/marine/coastal/an/{zone}.txt"
 ZONE_PAGE = "https://forecast.weather.gov/shmrn.php?mz={zone}"
 
+# Land zones along the ocean beaches, Sandy Hook to Cape May (all NWS Mount Holly).
+# Only their beach and coastal alerts are shown (BEACH_EVENTS), not inland weather.
+BEACH_ZONES = [
+    ("NJZ014", "Eastern Monmouth"),
+    ("NJZ026", "Coastal Ocean"),
+    ("NJZ025", "Coastal Atlantic"),
+    ("NJZ024", "Atlantic Coastal Cape May"),
+]
+BEACH_EVENTS = {
+    "Rip Current Statement", "Beach Hazards Statement",
+    "High Surf Advisory", "High Surf Warning",
+    "Coastal Flood Statement", "Coastal Flood Advisory",
+    "Coastal Flood Watch", "Coastal Flood Warning",
+    "Storm Surge Watch", "Storm Surge Warning",
+    "Tropical Storm Watch", "Tropical Storm Warning",
+    "Hurricane Watch", "Hurricane Warning", "Extreme Wind Warning",
+    "Tsunami Advisory", "Tsunami Watch", "Tsunami Warning",
+}
+BEACH_PAGE = "https://www.weather.gov/phi/"
+ALERTS_URL = "https://api.weather.gov/alerts/active?zone={zones}"
+
 # NWS asks for an identifying User-Agent: set NWS_USER_AGENT to your call / contact.
 USER_AGENT = os.environ.get("NWS_USER_AGENT", "nj-lora-aprs-marine-wx (N0CALL, you@example.com)")
 
@@ -67,6 +90,54 @@ def fetch_zone_text(zone: str, timeout: int = 20) -> str:
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")
+
+
+# ---- Hazards (NWS alerts API) ----------------------------------------------
+# Watches, warnings and advisories come from api.weather.gov, not from the forecast
+# headlines: official event names, real start/end times, and ended or cancelled alerts
+# drop out. Also used by aprs_marinewx_lora.py and aprs_marinewx_bot.py.
+
+
+def fetch_alerts(zones: list[str], timeout: int = 20) -> dict:
+    req = urllib.request.Request(
+        ALERTS_URL.format(zones=",".join(zones)),
+        headers={"User-Agent": USER_AGENT, "Accept": "application/geo+json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def _when(iso: str | None) -> datetime | None:
+    return datetime.fromisoformat(iso) if iso else None
+
+
+def _rank(event: str) -> int:
+    return 0 if "Warning" in event else 1 if "Watch" in event else 2 if "Advisory" in event else 3
+
+
+def hazards_by_zone(alerts: dict, now: datetime) -> dict[str, list[dict]]:
+    """{zone: [{event, onset, ends}, ...]}, most severe first. Drops anything that is
+    not a real, current alert: tests, cancellations, and alerts that have ended."""
+    out: dict[str, dict[str, dict]] = {}
+    for feat in alerts.get("features", []):
+        p = feat.get("properties", {})
+        vtec = (p.get("parameters") or {}).get("VTEC") or []
+        if p.get("status") != "Actual" or p.get("messageType") == "Cancel":
+            continue
+        if any(v[3:6] in ("CAN", "EXP") for v in vtec):
+            continue
+        hz = {"event": p["event"],
+              "onset": _when(p.get("onset") or p.get("effective")),
+              "ends": _when(p.get("ends"))}   # None = until further notice
+        if hz["ends"] and hz["ends"] <= now:
+            continue
+        for ugc in (p.get("geocode") or {}).get("UGC", []):
+            seen = out.setdefault(ugc, {})
+            old = seen.get(hz["event"])        # same event twice: keep the earlier one
+            if old is None or (hz["onset"] or now) < (old["onset"] or now):
+                seen[hz["event"]] = hz
+    return {z: sorted(v.values(), key=lambda h: (_rank(h["event"]), h["onset"] or now))
+            for z, v in out.items()}
 
 
 # ---- Parse -----------------------------------------------------------------
@@ -177,17 +248,52 @@ def pick_color(headlines) -> int:
     return COLOR_NORMAL
 
 
-def build_embed(zone: str, label: str, fc: dict, n_periods: int) -> dict:
+def _clock(dt: datetime, now: datetime) -> str:
+    """'11 AM' today, 'Mon 1 PM' another day, '11:30 AM' off the hour. Local time of the alert."""
+    hour = dt.hour % 12 or 12
+    t = (f"{hour}:{dt.minute:02d}" if dt.minute else f"{hour}") + (" AM" if dt.hour < 12 else " PM")
+    if dt.date() == now.astimezone(dt.tzinfo).date():
+        return t
+    return f"{dt.strftime('%a')} {t}"
+
+
+def describe_hazard(hz: dict, now: datetime) -> str:
+    """'Gale Watch from Mon 1 PM until Tue 3 AM', 'Small Craft Advisory until 11 AM'."""
+    text = hz["event"]
+    if hz["onset"] and hz["onset"] > now:
+        text += f" from {_clock(hz['onset'], now)}"
+    if hz["ends"]:
+        text += f" until {_clock(hz['ends'], now)}"
+    elif not (hz["onset"] and hz["onset"] > now):
+        text += " in effect"
+    return text
+
+
+def _icon(event: str) -> str:
+    return "🔴" if "warning" in event.lower() else "🟠"
+
+
+def build_embed(zone: str, label: str, fc: dict, n_periods: int,
+                hazards: list | None = None, now: datetime | None = None) -> dict:
+    """hazards: this zone's alerts from hazards_by_zone(). None means the alerts lookup
+    failed, and the forecast's own headlines are shown instead, marked as such."""
+    now = now or datetime.now(timezone.utc)
     lines = []
-    for h in fc["headlines"]:
-        icon = "🔴" if "WARNING" in h.upper() else "🟠"
-        lines.append(f"{icon} **{h}**")
-    if fc["headlines"]:
+    if hazards is not None:
+        names = [h["event"] for h in hazards]
+        lines += [f"{_icon(h['event'])} **{describe_hazard(h, now)}**" for h in hazards]
+    else:
+        names = fc["headlines"]
+        lines += [f"{_icon(h)} **{h}**" for h in fc["headlines"]]
+        if fc["headlines"]:
+            lines.append("_(NWS alerts unavailable: hazards above are from the forecast text "
+                         "and may be out of date.)_")
+    if names:
         lines.append("")
     for name, text in fc["periods"][:n_periods]:
         lines.append(f"**{name}:** {text}")
 
-    stale = fc["expires"] and fc["expires"] < datetime.now(timezone.utc)
+    stale = fc["expires"] and fc["expires"] < now
     if stale:
         lines.append("\n⚠️ _This forecast has expired; a newer one may not be posted yet._")
 
@@ -195,9 +301,30 @@ def build_embed(zone: str, label: str, fc: dict, n_periods: int) -> dict:
         "title": f"{label} ({zone})",
         "url": ZONE_PAGE.format(zone=zone.lower()),
         "description": "\n".join(lines)[:4000],
-        "color": pick_color(fc["headlines"]),
+        "color": pick_color(names),
         "footer": {"text": f"Issued {fc['issued']}"},
     }
+
+
+def beach_embed(by_zone: dict | None, now: datetime) -> dict:
+    """One embed for beach and coastal alerts on the shore, Sandy Hook to Cape May.
+    Zones with the same alert are listed together under it."""
+    embed = {"title": "Beaches: Sandy Hook → Cape May", "url": BEACH_PAGE}
+    if by_zone is None:
+        return {**embed, "description": "Beach hazard alerts unavailable right now.",
+                "color": COLOR_ERROR}
+    groups: dict[str, dict] = {}
+    for zone, label in BEACH_ZONES:
+        for h in by_zone.get(zone, []):
+            if h["event"] in BEACH_EVENTS:
+                g = groups.setdefault(describe_hazard(h, now), {"event": h["event"], "areas": []})
+                g["areas"].append(label)
+    if not groups:
+        return {**embed, "description": "No rip current, surf or coastal flood alerts in effect.",
+                "color": COLOR_NORMAL}
+    lines = [f"{_icon(g['event'])} **{text}**\n{', '.join(g['areas'])}" for text, g in groups.items()]
+    return {**embed, "description": "\n".join(lines)[:4000],
+            "color": pick_color([g["event"] for g in groups.values()])}
 
 
 def error_embed(zone: str, label: str, err: Exception) -> dict:
@@ -209,17 +336,31 @@ def error_embed(zone: str, label: str, err: Exception) -> dict:
     }
 
 
-def build_all_embeds(n_periods: int) -> tuple:
-    """Fetch every zone and return (embeds, failures). A failed zone gets a gray error embed."""
+def build_all_embeds(n_periods: int, fetch=None, get_alerts=None, now: datetime | None = None) -> tuple:
+    """Fetch every zone and return (embeds, failures): one embed per marine zone, then
+    one for beach hazards. A failed zone gets a gray error embed. fetch, get_alerts and
+    now are for tests and --samples; by default everything comes live from NWS."""
+    fetch = fetch or fetch_zone_text
+    get_alerts = get_alerts or (lambda: fetch_alerts([z for z, _ in ZONES + BEACH_ZONES]))
+    now = now or datetime.now(timezone.utc)
+    try:
+        by_zone = hazards_by_zone(get_alerts(), now)
+    except Exception as e:
+        print(f"NWS alerts failed ({type(e).__name__}: {e}); using forecast headlines.",
+              file=sys.stderr)
+        by_zone = None
+
     embeds, failures = [], 0
     for zone, label in ZONES:
         try:
-            fc = parse_zone_forecast(fetch_zone_text(zone))
-            embeds.append(build_embed(zone, label, fc, n_periods))
+            fc = parse_zone_forecast(fetch(zone))
+            hz = None if by_zone is None else by_zone.get(zone, [])
+            embeds.append(build_embed(zone, label, fc, n_periods, hz, now))
         except Exception as e:  # one bad zone shouldn't sink the whole post
             failures += 1
             print(f"[{zone}] {type(e).__name__}: {e}", file=sys.stderr)
             embeds.append(error_embed(zone, label, e))
+    embeds.append(beach_embed(by_zone, now))
 
     # Keep the whole message under Discord's 6000-char limit
     total = sum(len(e.get("title", "")) + len(e.get("description", "")) for e in embeds)
@@ -259,6 +400,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--dry-run", action="store_true", help="print instead of posting")
     ap.add_argument("--periods", type=int, default=2, help="forecast periods per zone (default 2)")
+    ap.add_argument("--samples", metavar="DIR",
+                    help="use saved NWS files (DIR/anz*.txt, DIR/alerts.json) instead of fetching")
     args = ap.parse_args()
 
     webhook = os.environ.get("DISCORD_WEBHOOK_URL")
@@ -266,13 +409,20 @@ def main() -> int:
         print("Set DISCORD_WEBHOOK_URL (or use --dry-run).", file=sys.stderr)
         return 2
 
-    embeds, failures = build_all_embeds(args.periods)
+    kw = {}
+    if args.samples:
+        from pathlib import Path
+        alerts = json.loads((Path(args.samples) / "alerts.json").read_text())
+        kw = {"fetch": lambda z: (Path(args.samples) / f"{z.lower()}.txt").read_text(),
+              "get_alerts": lambda: alerts,
+              "now": datetime.fromisoformat(alerts["updated"])}
+    embeds, failures = build_all_embeds(args.periods, **kw)
 
     if args.dry_run:
         print(json.dumps(embeds, indent=2, ensure_ascii=False))
     elif failures < len(ZONES):
         post_to_discord(webhook, embeds)
-        print(f"Posted {len(embeds) - failures}/{len(ZONES)} zones.")
+        print(f"Posted {len(ZONES) - failures}/{len(ZONES)} zones, plus beach hazards.")
     else:
         print("All zones failed; nothing posted.", file=sys.stderr)
         return 1

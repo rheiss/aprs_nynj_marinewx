@@ -18,7 +18,16 @@ It's plain Python 3 with no third-party packages.
 | ANZ452 | Little Egg Inlet → Great Egg Inlet | Mount Holly         |
 | ANZ453 | Great Egg Inlet → Cape May         | Mount Holly         |
 
-Each zone becomes a Discord embed with the NWS headlines (advisories, watches and warnings) and the next few forecast periods. Embeds are color-coded: red for a warning, orange for an advisory or watch, blue when nothing is in effect.
+Each marine zone becomes a Discord embed with its watches, warnings and advisories, then the next few forecast periods. Embeds are color-coded: red for a warning, orange for an advisory or watch, blue when nothing is in effect. A last embed covers the beaches from Sandy Hook to Cape May: rip current, high surf, coastal flood, storm surge and tropical alerts for the four shore zones below. Other alerts for those zones, such as a Wind Advisory, aren't shown.
+
+| Beach zone | Name | Covers |
+|------------|------|--------|
+| NJZ014 | Eastern Monmouth | Sandy Hook to Manasquan |
+| NJZ026 | Coastal Ocean | Point Pleasant to Long Beach Island |
+| NJZ025 | Coastal Atlantic | Brigantine, Atlantic City |
+| NJZ024 | Atlantic Coastal Cape May | Ocean City to Cape May |
+
+Hazards come from the NWS alerts service (`api.weather.gov`), not from the forecast text, so they carry exact start and end times and drop off when they end or are cancelled. If the alerts service can't be reached, the post shows the forecast's own headlines instead and says so.
 
 ## Files
 
@@ -29,6 +38,7 @@ Each zone becomes a Discord embed with the NWS headlines (advisories, watches an
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
 | `aprs_marinewx_bot.py` | APRS message bot: send it a zone name and it replies with the forecast. |
 | `fake_aprsis.py` | A pretend APRS-IS server on your own computer, for testing the bot without the real network. |
+| `test_aprs_marinewx_discord.py` | Tests for the Discord embeds, hazards and beach alerts. |
 | `test_aprs_marinewx_bot.py` | Tests for the bot's message handling. |
 | `test_aprs_marinewx_lora.py` | Tests for the RF bulletin text: real NWS wording, hazard times, length limits. Run `python3 -m unittest -v`. |
 | `samples/` | Real NWS forecast files and an alerts response (`alerts.json`), saved for testing without the network. |
@@ -54,6 +64,7 @@ Each zone becomes a Discord embed with the NWS headlines (advisories, watches an
 python3 aprs_marinewx_discord.py --dry-run     # fetch and print the embeds; nothing is posted
 python3 aprs_marinewx_discord.py               # fetch and post
 python3 aprs_marinewx_discord.py --periods 3   # post 3 forecast periods per zone (default 2)
+python3 aprs_marinewx_discord.py --dry-run --samples samples   # offline, from the saved files
 ```
 
 ### Run it daily with cron
