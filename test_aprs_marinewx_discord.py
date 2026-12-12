@@ -12,7 +12,8 @@ from pathlib import Path
 
 from aprs_marinewx_discord import (COLOR_ADVISORY, COLOR_ERROR, COLOR_NORMAL, COLOR_WARNING,
                                    ZONES, beach_embed, build_all_embeds, build_embed,
-                                   describe_hazard, hazards_by_zone, parse_zone_forecast)
+                                   describe_hazard, hazards_by_zone, parse_zone_forecast,
+                                   post_to_all, webhook_urls)
 
 SAMPLES = Path(__file__).parent / "samples"
 ALERTS = json.loads((SAMPLES / "alerts.json").read_text())
@@ -113,6 +114,77 @@ class WholeMessage(unittest.TestCase):
         self.assertEqual(failures, 0)
         self.assertIn("NWS alerts unavailable", embeds[1]["description"])
         self.assertEqual(embeds[-1]["color"], COLOR_ERROR)
+
+
+A = "https://discord.com/api/webhooks/1/aaa"
+B = "https://discord.com/api/webhooks/2/bbb"
+C = "https://discord.com/api/webhooks/3/ccc"
+
+
+class Webhooks(unittest.TestCase):
+    def test_single_still_works(self):
+        self.assertEqual(webhook_urls({"DISCORD_WEBHOOK_URL": A}), [A])
+
+    def test_list_separators_and_duplicates(self):
+        env = {"DISCORD_WEBHOOK_URLS": f" {A}, {B}\n{C} {A} ", "DISCORD_WEBHOOK_URL": B}
+        self.assertEqual(webhook_urls(env), [A, B, C])
+
+    def test_none(self):
+        self.assertEqual(webhook_urls({"DISCORD_WEBHOOK_URLS": "  ", "DISCORD_WEBHOOK_URL": ""}), [])
+
+    def test_one_failure_does_not_stop_the_rest_and_hides_the_url(self):
+        sent = []
+
+        def post(url, embeds):
+            if url == B:
+                raise ValueError(f"unknown url type: {url!r}")
+            sent.append(url)
+
+        failed = post_to_all([A, B, C], [{"title": "x"}], post)
+        self.assertEqual(sent, [A, C])
+        self.assertEqual(len(failed), 1)
+        self.assertTrue(failed[0].startswith("webhook #2 failed: ValueError"))
+        self.assertNotIn("bbb", failed[0])
+
+
+class AgainstFakeDiscord(unittest.TestCase):
+    """Real HTTP posts to fake_discord.py on a free local port."""
+
+    def setUp(self):
+        from fake_discord import FakeDiscord
+        self.fake = FakeDiscord(fail=[2], rate_limit=[3], quiet=True)
+        self.fake.start(port=0)
+        self.addCleanup(self.fake.stop)
+
+    def test_whole_message_to_three_webhooks(self):
+        now = datetime.fromisoformat(ALERTS["updated"])
+        fetch = lambda z: (SAMPLES / f"{z.lower()}.txt").read_text()  # noqa: E731
+        embeds, _ = build_all_embeds(2, fetch, lambda: ALERTS, now)
+        failed = post_to_all([self.fake.url(1), self.fake.url(2), self.fake.url(3)], embeds)
+        self.assertEqual([h for h, _ in self.fake.received], ["1"])
+        self.assertEqual(len(self.fake.received[0][1]["embeds"]), len(ZONES) + 1)
+        self.assertEqual(len(failed), 2)
+        self.assertIn("#2 failed", failed[0])
+        self.assertIn("Unknown Webhook", failed[0])
+        self.assertIn("#3 failed", failed[1])
+        self.assertIn("429", failed[1])
+        self.assertTrue(all("127.0.0.1" not in f for f in failed))   # URL never shown
+
+    def test_message_over_discord_limits_is_rejected(self):
+        too_big = [{"title": f"t{i}", "description": "x" * 1000} for i in range(7)]
+        failed = post_to_all([self.fake.url(1)], too_big)
+        self.assertEqual(len(failed), 1)
+        self.assertIn("HTTP 400", failed[0])
+        self.assertIn("max 6000", failed[0])
+
+
+class Limits(unittest.TestCase):
+    def test_check_limits(self):
+        from fake_discord import check_limits
+        self.assertEqual(check_limits({"content": "hi", "embeds": [{"title": "a"}]}), [])
+        self.assertIn("11 embeds (max 10)", check_limits({"embeds": [{}] * 11}))
+        self.assertIn("embed 1: title over 256 characters", check_limits({"embeds": [{"title": "x" * 257}]}))
+        self.assertIn("empty message", check_limits({}))
 
 
 if __name__ == "__main__":

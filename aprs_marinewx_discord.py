@@ -12,6 +12,7 @@ Source: NWS zone text forecasts on tgftp.nws.noaa.gov
 
 Usage:
   export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
+  # or several channels: DISCORD_WEBHOOK_URLS="https://...one https://...two"
   export NWS_USER_AGENT="nj-lora-aprs-marine-wx (YOURCALL, you@example.com)"
   python3 aprs_marinewx_discord.py              # fetch + post
   python3 aprs_marinewx_discord.py --dry-run    # fetch + print, don't post
@@ -396,6 +397,30 @@ def post_to_discord(webhook: str, embeds: list) -> None:
         raise RuntimeError(f"Discord returned HTTP {e.code}: {body}") from None
 
 
+def webhook_urls(env=None) -> list[str]:
+    """Every webhook to post to: DISCORD_WEBHOOK_URLS (separated by spaces, commas or
+    new lines) plus DISCORD_WEBHOOK_URL, duplicates removed, in order."""
+    env = os.environ if env is None else env
+    raw = f"{env.get('DISCORD_WEBHOOK_URLS', '')} {env.get('DISCORD_WEBHOOK_URL', '')}"
+    urls = [u for u in re.split(r"[\s,]+", raw) if u]
+    return list(dict.fromkeys(urls))
+
+
+def post_to_all(webhooks: list[str], embeds: list, post=None) -> list[str]:
+    """Post the same message to every webhook. One failing doesn't stop the rest.
+    Returns a line per failure, naming the webhook by its number (#2), never its URL,
+    because the URL is a secret and these lines go to logs."""
+    post = post or post_to_discord
+    failed = []
+    for n, url in enumerate(webhooks, start=1):
+        try:
+            post(url, embeds)
+        except Exception as e:
+            reason = str(e).replace(url, "<webhook>")
+            failed.append(f"webhook #{n} failed: {type(e).__name__}: {reason}")
+    return failed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--dry-run", action="store_true", help="print instead of posting")
@@ -404,9 +429,10 @@ def main() -> int:
                     help="use saved NWS files (DIR/anz*.txt, DIR/alerts.json) instead of fetching")
     args = ap.parse_args()
 
-    webhook = os.environ.get("DISCORD_WEBHOOK_URL")
-    if not webhook and not args.dry_run:
-        print("Set DISCORD_WEBHOOK_URL (or use --dry-run).", file=sys.stderr)
+    webhooks = webhook_urls()
+    if not webhooks and not args.dry_run:
+        print("Set DISCORD_WEBHOOK_URL or DISCORD_WEBHOOK_URLS (or use --dry-run).",
+              file=sys.stderr)
         return 2
 
     kw = {}
@@ -421,8 +447,13 @@ def main() -> int:
     if args.dry_run:
         print(json.dumps(embeds, indent=2, ensure_ascii=False))
     elif failures < len(ZONES):
-        post_to_discord(webhook, embeds)
-        print(f"Posted {len(ZONES) - failures}/{len(ZONES)} zones, plus beach hazards.")
+        failed = post_to_all(webhooks, embeds)
+        for line in failed:
+            print(line, file=sys.stderr)
+        print(f"Posted {len(ZONES) - failures}/{len(ZONES)} zones, plus beach hazards, "
+              f"to {len(webhooks) - len(failed)} of {len(webhooks)} webhook(s).")
+        if failed:
+            return 1
     else:
         print("All zones failed; nothing posted.", file=sys.stderr)
         return 1

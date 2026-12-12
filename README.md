@@ -37,6 +37,7 @@ Hazards come from the NWS alerts service (`api.weather.gov`), not from the forec
 | `aprs_marinewx_discord_lambda.py` | AWS Lambda version. It posts the same forecasts to Discord, reusing the code in `aprs_marinewx_discord.py`. |
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
 | `aprs_marinewx_bot.py` | APRS message bot: send it a zone name and it replies with the forecast. |
+| `fake_discord.py` | A pretend Discord webhook server on your own computer: shows each post as Discord would, checks Discord's size limits, and can fake failures. |
 | `fake_aprsis.py` | A pretend APRS-IS server on your own computer, for testing the bot without the real network. |
 | `test_aprs_marinewx_discord.py` | Tests for the Discord embeds, hazards and beach alerts. |
 | `test_aprs_marinewx_bot.py` | Tests for the bot's message handling. |
@@ -56,6 +57,7 @@ Hazards come from the NWS alerts service (`api.weather.gov`), not from the forec
    | Variable | Required | Notes |
    |----------|----------|-------|
    | `DISCORD_WEBHOOK_URL` | yes, unless you use `--dry-run` | **Keep it secret.** Anyone with this URL can post to your channel. |
+   | `DISCORD_WEBHOOK_URLS` | no | To post to several channels: their webhook URLs, separated by spaces, in quotes. Each gets the same message; if one fails, the rest still get it, and the log names the failed one by number (`webhook #2`), never by URL. |
    | `NWS_USER_AGENT` | recommended | NWS asks clients to identify themselves, e.g. `nj-lora-aprs-marine-wx (YOURCALL, you@example.com)` |
 
 ## Usage
@@ -66,6 +68,18 @@ python3 aprs_marinewx_discord.py               # fetch and post
 python3 aprs_marinewx_discord.py --periods 3   # post 3 forecast periods per zone (default 2)
 python3 aprs_marinewx_discord.py --dry-run --samples samples   # offline, from the saved files
 ```
+
+### Try it without a real Discord channel
+
+`fake_discord.py` pretends to be Discord, on your computer only. It prints each post roughly as Discord shows it, and checks Discord's size limits (10 embeds, 6000 characters across embeds, and so on), answering with an error as Discord would when one is broken.
+
+```bash
+python3 fake_discord.py                                   # terminal 1
+DISCORD_WEBHOOK_URL=http://127.0.0.1:8765/api/webhooks/1/test \
+  python3 aprs_marinewx_discord.py --samples samples      # terminal 2
+```
+
+Each webhook number in the URL is a separate webhook, so you can try several at once with `DISCORD_WEBHOOK_URLS`. To see how failures are handled, start it with `--fail 2` (webhook 2 acts deleted: 404 Unknown Webhook) or `--rate-limit 2` (429 Too Many Requests). `--save DIR` also saves each message as JSON.
 
 ### Run it daily with cron
 
@@ -216,11 +230,11 @@ zip lambda.zip aprs_marinewx_discord.py aprs_marinewx_discord_lambda.py
 ```
 
 1. Create a function on the **Python 3.12** runtime and upload `lambda.zip`. Set the handler to `aprs_marinewx_discord_lambda.lambda_handler`, and under **General configuration** set the timeout to **60 seconds**. 128 MB of memory is plenty, and it needs no VPC or layers.
-2. Under **Configuration → Environment variables**, add `DISCORD_WEBHOOK_URL` and `NWS_USER_AGENT`. Anyone who can read the function's configuration can see the webhook, so limit who has access to it.
+2. Under **Configuration → Environment variables**, add `DISCORD_WEBHOOK_URL` (or `DISCORD_WEBHOOK_URLS` for several channels, separated by spaces) and `NWS_USER_AGENT`. Anyone who can read the function's configuration can see the webhook, so limit who has access to it.
 3. Test it with the event `{"dry_run": true}`. That returns the embeds without posting. Then run an empty event `{}` to post for real. `{"periods": 3}` changes how many forecast periods are posted.
 4. Schedule it with an **EventBridge** trigger. For example, `cron(15 11,21 * * ? *)` posts at 6:15 AM and 4:15 PM EST. EventBridge cron runs in UTC, so in summer these times move an hour later in local time.
 
-If a post fails, the run errors and the reason Discord gave (such as `Unknown Webhook` or a rate limit) is in CloudWatch Logs. To test locally:
+With several webhooks, the Lambda posts to all of them first, then errors if any failed. If a post fails, the run errors and the reason Discord gave (such as `Unknown Webhook` or a rate limit) is in CloudWatch Logs. To test locally:
 
 ```bash
 python3 aprs_marinewx_discord_lambda.py          # dry run: prints the embeds

@@ -74,6 +74,7 @@ In `.env`, fill in:
 | Variable | Used by | Example |
 |----------|---------|---------|
 | `DISCORD_WEBHOOK_URL` | Discord post | your webhook |
+| `DISCORD_WEBHOOK_URLS` | Discord post, optional | several webhooks in quotes, separated by spaces |
 | `NWS_USER_AGENT` | everything | `nj-lora-aprs-marine-wx (YOURCALL, you@example.com)` |
 | `APRS_BOT_CALLSIGN` | bot | `YOURCALL-12` |
 | `APRS_PASSCODE` | bot | your APRS-IS passcode |

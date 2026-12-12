@@ -7,6 +7,7 @@ Handler:  aprs_marinewx_discord_lambda.lambda_handler
 Runtime:  Python 3.12   Timeout: 60 s   Memory: 128 MB   No VPC, no layers.
 Env:
   DISCORD_WEBHOOK_URL  required to post (a secret: anyone with it can post to the channel)
+  DISCORD_WEBHOOK_URLS optional, several webhooks separated by spaces: posts to each
   NWS_USER_AGENT       recommended, e.g. "nj-lora-aprs-marine-wx (YOURCALL, you@example.com)"
 Event (all optional):
   {"periods": 3}       forecast periods per zone (default 2)
@@ -15,7 +16,7 @@ Event (all optional):
 
 import os
 
-from aprs_marinewx_discord import ZONES, build_all_embeds, post_to_discord
+from aprs_marinewx_discord import ZONES, build_all_embeds, post_to_all, webhook_urls
 
 
 def lambda_handler(event, context):
@@ -23,9 +24,9 @@ def lambda_handler(event, context):
     n_periods = int(event.get("periods", 2))
     dry_run = bool(event.get("dry_run", False))
 
-    webhook = os.environ.get("DISCORD_WEBHOOK_URL")
-    if not webhook and not dry_run:
-        raise RuntimeError("DISCORD_WEBHOOK_URL is not set (or send {\"dry_run\": true})")
+    webhooks = webhook_urls()
+    if not webhooks and not dry_run:
+        raise RuntimeError("DISCORD_WEBHOOK_URL(S) is not set (or send {\"dry_run\": true})")
 
     embeds, failures = build_all_embeds(n_periods)   # per-zone errors go to CloudWatch Logs
     ok = len(ZONES) - failures
@@ -35,9 +36,14 @@ def lambda_handler(event, context):
     if dry_run:
         return {"posted": False, "ok": ok, "failed": failures, "embeds": embeds}
 
-    post_to_discord(webhook, embeds)
-    print(f"Posted {ok}/{len(ZONES)} zones to Discord.")
-    return {"posted": True, "ok": ok, "failed": failures}
+    failed = post_to_all(webhooks, embeds)
+    for line in failed:
+        print(line)                                   # -> CloudWatch Logs
+    posted = len(webhooks) - len(failed)
+    print(f"Posted {ok}/{len(ZONES)} zones to {posted} of {len(webhooks)} webhook(s).")
+    if failed:   # after trying them all, so one bad webhook doesn't block the others
+        raise RuntimeError(f"Posted to {posted} of {len(webhooks)} webhooks; " + "; ".join(failed))
+    return {"posted": True, "ok": ok, "failed": failures, "webhooks": posted}
 
 
 if __name__ == "__main__":
