@@ -393,7 +393,8 @@ def post_to_discord(webhook: str, embeds: list) -> None:
                 raise RuntimeError(f"Discord returned HTTP {resp.status}")
     except urllib.error.HTTPError as e:
         # Surface Discord's reason (bad webhook, rate limit, invalid embed) without the URL.
-        body = e.read().decode("utf-8", errors="replace")[:300]
+        with e:   # close the error response too; Python 3.14 warns if it's left open
+            body = e.read().decode("utf-8", errors="replace")[:300]
         raise RuntimeError(f"Discord returned HTTP {e.code}: {body}") from None
 
 
