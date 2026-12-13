@@ -19,8 +19,22 @@ can read it at the same time (WAL mode). Tables:
     sends     tx replies: how many times it went out (1 to 3)
     done_at   tx replies: when it was acked, rejected or given up on
 
-Example: replies that never reached the station
+  events    what the bot itself did, for a health view
+    id        row id
+    ts        UTC time, as above
+    kind      start      the bot started (detail: version and callsign)
+              connected  TCP connection made (detail: HOST:PORT)
+              login      APRS-IS accepted the login (detail: the server's name, e.g. T2FINLAND)
+              disconnected  the connection dropped (detail: why)
+              stopped    stopped with Ctrl-C (a systemd stop or restart shows only
+                         as the next start)
+              nws        fetched from NWS (detail: the zone, or alerts)
+              nws_failed an NWS fetch failed (detail: what, and the error)
+    detail    text, as above
+
+Examples: replies that never reached the station, and restarts today
     SELECT ts, station, text FROM messages WHERE status = 'expired';
+    SELECT ts, detail FROM events WHERE kind = 'start' AND ts >= date('now');
 """
 
 from __future__ import annotations
@@ -45,6 +59,13 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_ts ON messages (ts);
 CREATE INDEX IF NOT EXISTS messages_station ON messages (station, ts);
+CREATE TABLE IF NOT EXISTS events (
+    id     INTEGER PRIMARY KEY,
+    ts     TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS events_kind ON events (kind, ts);
 """
 
 
@@ -107,6 +128,10 @@ class MessageStore:
                     "(SELECT max(id) FROM messages WHERE kind = 'reply' AND station = ? "
                     "AND msgno = ? AND status = 'pending')",
                     (status, self.now(), station, msgno))
+
+    def event(self, kind: str, detail: str | None = None) -> None:
+        self._write("INSERT INTO events (ts, kind, detail) VALUES (?, ?, ?)",
+                    (self.now(), kind, detail))
 
     def close(self) -> None:
         self.db.close()

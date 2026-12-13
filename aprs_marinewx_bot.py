@@ -292,7 +292,12 @@ class Bot:
         hit = self.cache.get(key)
         if hit and self.clock() - hit[0] < CACHE_SECONDS:
             return hit[1]
-        value = fetch()                               # a failure isn't cached
+        try:
+            value = fetch()                           # a failure isn't cached
+        except Exception as e:
+            self.history.event("nws_failed", f"{key}: {type(e).__name__}: {e}")
+            raise
+        self.history.event("nws", key)
         self.cache[key] = (self.clock(), value)
         return value
 
@@ -345,6 +350,7 @@ def run(bot: Bot, server: str, passcode: str) -> None:
             with socket.create_connection((host, int(port)), timeout=30) as s:
                 s.settimeout(1.0)
                 log(f"Connected to {server}")
+                bot.history.event("connected", server)
                 s.sendall(f"user {bot.call} pass {passcode} vers {VERSION} "
                           f"filter g/{bot.call}\r\n".encode())
                 buf, last_rx = b"", time.monotonic()
@@ -365,6 +371,7 @@ def run(bot: Bot, server: str, passcode: str) -> None:
                                 log("Login not verified: check APRS_PASSCODE. "
                                     "An unverified bot can't send, so stopping.")
                                 return
+                            bot.history.event("login", server_name(line))
                             backoff = 5
                         elif line and not line.startswith("#"):
                             log(f"RX {line}")
@@ -379,8 +386,15 @@ def run(bot: Bot, server: str, passcode: str) -> None:
                         raise ConnectionError("nothing from the server for 2 minutes")
         except (OSError, ConnectionError) as e:
             log(f"Disconnected ({e}); reconnecting in {backoff}s")
+            bot.history.event("disconnected", str(e))
             time.sleep(backoff)
             backoff = min(backoff * 2, 300)
+
+
+def server_name(logresp: str) -> str:
+    """'# logresp N0CALL-12 verified, server T2FINLAND' -> 'T2FINLAND'."""
+    m = re.search(r"server (\S+)", logresp)
+    return m.group(1) if m else logresp.lstrip("# ")
 
 
 def transmit(s: socket.socket, lines: list[str]) -> None:
@@ -426,10 +440,13 @@ def main() -> int:
             return 2
     log(f"{VERSION} as {callsign}, server {args.server}. Ctrl-C to stop.")
     history = open_history(os.environ.get("MARINEWX_DB", str(DEFAULT_DB)))
+    bot = Bot(callsign, history=history)
+    bot.history.event("start", f"{VERSION} as {callsign}")
     try:
-        run(Bot(callsign, history=history), args.server, passcode)
+        run(bot, args.server, passcode)
     except KeyboardInterrupt:
         log("Stopped.")
+        bot.history.event("stopped")
     return 0
 
 

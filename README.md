@@ -169,12 +169,13 @@ The bot connects to APRS-IS and receives only messages addressed to it, so it he
 
 #### Message history
 
-The bot keeps every message it receives and sends in a SQLite file, `data/marinewx.db` next to the script (the `data/` folder is gitignored). Set `MARINEWX_DB` in `.env` to keep it somewhere else, or to `off`. Each row is one message, with what was asked (the zone, `help`, `haz`, `unknown` or `limited`) and, for each reply, whether the station acked it or the bot gave up after 3 sends. The columns are described at the top of `aprs_marinewx_db.py`. If the file can't be written, the bot says so once in its log and keeps answering.
+The bot keeps every message it receives and sends in a SQLite file, `data/marinewx.db` next to the script (the `data/` folder is gitignored). Set `MARINEWX_DB` in `.env` to keep it somewhere else, or to `off`. Each row is one message, with what was asked (the zone, `help`, `haz`, `unknown` or `limited`) and, for each reply, whether the station acked it or the bot gave up after 3 sends. A second table, `events`, records what the bot itself does: each start, connect, login (with the APRS-IS server's name), disconnect and NWS fetch or failure. The columns of both are described at the top of `aprs_marinewx_db.py`. If the file can't be written, the bot says so once in its log and keeps answering.
 
 ```bash
 sqlite3 data/marinewx.db "SELECT ts, station, text, result FROM messages WHERE kind = 'request' ORDER BY id DESC LIMIT 20"
 sqlite3 data/marinewx.db "SELECT ts, station, text FROM messages WHERE status = 'expired'"   # never acked
 sqlite3 data/marinewx.db "SELECT result, count(*) FROM messages WHERE kind = 'request' GROUP BY result"
+sqlite3 data/marinewx.db "SELECT ts, kind, detail FROM events ORDER BY id DESC LIMIT 20"     # starts, logins, drops
 ```
 
 To see a reply without connecting to anything:

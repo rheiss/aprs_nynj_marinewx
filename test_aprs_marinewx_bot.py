@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from aprs_marinewx_bot import (HELP, RETRY_GAPS, UNAVAILABLE, UNKNOWN, Bot, pack,
-                               parse_message, short_period, zone_list)
+                               parse_message, server_name, short_period, zone_list)
 from aprs_marinewx_db import MessageStore
 from aprs_marinewx_lora import APRS_MAX
 
@@ -254,6 +254,33 @@ class History(unittest.TestCase):
             self.bot.due_retries()
         rep = self.rows("kind = 'reply'")[0]
         self.assertEqual((rep["sends"], rep["status"]), (len(RETRY_GAPS), "expired"))
+
+    def events(self):
+        return [tuple(r) for r in self.store.db.execute(
+            "SELECT kind, detail FROM events ORDER BY id")]
+
+    def test_nws_fetches_are_events_and_cache_hits_are_not(self):
+        self.bot.handle_line(msg("SANDY", src="N1A"))
+        self.bot.handle_line(msg("SANDY", src="N2B"))               # from the cache
+        self.assertEqual(self.events(), [("nws", "ANZ450"), ("nws", "alerts")])
+
+    def test_nws_failure_is_an_event(self):
+        def down(z):
+            raise OSError("down")
+        store = MessageStore(":memory:")
+        bot, _ = make_bot(fetch_forecast=down, history=store)
+        bot.handle_line(msg("SANDY"))
+        self.store = store
+        self.assertEqual(self.events(), [("nws_failed", "ANZ450: OSError: down")])
+
+    def test_store_event(self):
+        self.store.event("login", "T2FINLAND")
+        self.store.event("stopped")
+        self.assertEqual(self.events(), [("login", "T2FINLAND"), ("stopped", None)])
+
+    def test_server_name(self):
+        self.assertEqual(server_name("# logresp N0BOT-12 verified, server T2FINLAND"),
+                         "T2FINLAND")
 
     def test_broken_database_does_not_stop_replies(self):
         self.store.db.close()
