@@ -5,7 +5,9 @@ Tests for the APRS bot's message handling. Standard library only, no network:
 """
 
 import json
+import time
 import unittest
+from unittest import mock
 from datetime import datetime
 from pathlib import Path
 
@@ -163,6 +165,16 @@ class Etiquette(unittest.TestCase):
         bot.handle_line(msg(f"ack{our_no}", msgno=None))
         clock.t += 1000
         self.assertEqual(bot.due_retries(), [])                    # acked: stops
+
+    def test_restart_does_not_reuse_message_numbers(self):
+        """Phones ack a reused number as a duplicate and never show the reply."""
+        def our_numbers(bot):
+            return [bot.handle_line(msg("SANDY", src=f"N{i}A"))[1].rsplit("{", 1)[1]
+                    for i in range(3)]
+        before = our_numbers(make_bot()[0])
+        with mock.patch("aprs_marinewx_bot.time.time", return_value=time.time() + 60):
+            after = our_numbers(make_bot()[0])                     # restarted a minute later
+        self.assertFalse(set(before) & set(after))
 
     def test_gives_up_after_three_sends(self):
         bot, clock = make_bot()

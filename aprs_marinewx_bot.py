@@ -160,7 +160,10 @@ class Bot:
         self.helped: dict = {}      # src -> when we last sent UNKNOWN
         self.limited: dict = {}     # src -> when we last sent the rate-limit notice
         self.pending: dict = {}     # our msgno -> {to, text, sends, due}
-        self.next_id = 1
+        # Start from the wall clock, not 1: a phone that already holds our "{1" from
+        # before a restart treats a new "{1" as a duplicate, acks it and never shows
+        # it. Seconds climb faster than we send, so a restart lands past old numbers.
+        self.next_id = int(time.time()) % 99999 + 1
 
     # -- incoming --
 
