@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from aprs_marinewx_bot import RETRY_GAPS, Bot
 from aprs_marinewx_dashboard import (Hazards, describe_hazards, load, make_handler,
-                                     render)
+                                     render, station_matches)
 from aprs_marinewx_db import MessageStore
 from aprs_marinewx_discord import hazards_by_zone
 
@@ -110,6 +110,20 @@ class Numbers(unittest.TestCase):
         d = self.s.load(never_acked=True)
         self.assertEqual([c["station"] for c in d["conversations"]], ["W1ABC-9"])
 
+    def test_station_wildcards(self):
+        for pattern, hits in [("", True), ("kd0", True), ("KD0AAA-5", True), ("KD0AAA-9", False),
+                              ("*-5", True), ("*-9", False), ("k?0*", True), ("*AAA*", True),
+                              ("AAA*", False), ("KD0AAA-?", True), ("[KD0]*", False)]:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(station_matches("KD0AAA-5", pattern), hits)
+
+    def test_wildcard_filter(self):
+        self.s.ask("SANDY", src="KD0AAA-5", msgno="1")
+        self.s.ask("SANDY", src="W1ABC-9", msgno="1")
+        self.s.ask("SANDY", src="N2QRS-9", msgno="1")
+        d = self.s.load(station="*-9")
+        self.assertEqual([c["station"] for c in d["conversations"]], ["N2QRS-9", "W1ABC-9"])
+
     def test_today_starts_at_local_midnight(self):
         self.s.t = datetime(2026, 12, 12, 4, 59, tzinfo=timezone.utc)   # 23:59 Dec 11 local
         self.s.ask("SANDY", msgno="1")
@@ -189,6 +203,7 @@ class Page(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     self.assertIn("default-src 'none'", resp.headers["Content-Security-Policy"])
                 self.assertIn("Message dashboard", page)
+                self.assertIn('class="reload" href="?range=7d&amp;station=N0TEST"', page)
                 self.assertIn("N0TEST-7", page)
                 self.assertIn("T2FINLAND", page)
                 with self.assertRaises(urllib.error.HTTPError) as err:

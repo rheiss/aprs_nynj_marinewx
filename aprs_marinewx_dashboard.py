@@ -4,7 +4,9 @@ aprs_marinewx_dashboard.py - a web page showing what the APRS bot has been doing
 
 It reads the bot's SQLite history (aprs_marinewx_db.py) read-only and serves one page:
 requests and delivery numbers, what was asked for, requests by hour, recent
-conversations, stations, and the bot's health. The page reloads itself every minute.
+conversations, stations, and the bot's health. The page reloads itself every minute,
+or now with its Reload button. The station filter takes a callsign's start (KD2)
+or wildcards: * for any characters, ? for one (*-9, K?2*).
 
 It listens on 127.0.0.1 only, so nothing is open to the internet. From your own
 computer, reach it through SSH:
@@ -23,6 +25,7 @@ comes from the database.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import html
 import os
 import sqlite3
@@ -151,11 +154,22 @@ def delivery(replies: list) -> tuple[str, str]:
     return f"Acked{more}", "good"
 
 
+def station_matches(station: str, pattern: str) -> bool:
+    """No wildcards: the callsign starts with it (N0CALL matches N0CALL-5).
+    With * (any characters) or ? (one): the whole callsign must match (*-9, K?2*).
+    Case doesn't matter."""
+    want = pattern.strip().upper()
+    if not want:
+        return True
+    if "*" in want or "?" in want:
+        return fnmatch.fnmatchcase(station.upper(), want.replace("[", "[[]"))
+    return station.upper().startswith(want)
+
+
 def conversations(requests, by_request, station: str, never_acked: bool) -> list[dict]:
     out = []
-    want = station.strip().upper()
     for q in reversed(requests):
-        if want and not q["station"].startswith(want):
+        if not station_matches(q["station"], station):
             continue
         reps = by_request.get(q["id"], [])
         if never_acked and not any(r["status"] == "expired" for r in reps):
@@ -358,6 +372,7 @@ def render(d: dict, hazards: list[str] | None, db_path: str, db_bytes: int | Non
  <div class="row">
   <div class="pill"><span class="dot" style="background:{status_dot}"></span><b>{status}</b><span class="muted">{status_sub}</span></div>
   <nav class="tabs" aria-label="Period">{tabs}</nav>
+  <a class="reload" href="{e(link(d) or '?')}">Reload now</a>
  </div>
 </header>
 
@@ -381,7 +396,7 @@ def render(d: dict, hazards: list[str] | None, db_path: str, db_bytes: int | Non
   <form method="get" class="row">
    <input type="hidden" name="range" value="{e(d['range'])}">
    <label for="station">Station</label>
-   <input id="station" name="station" value="{e(d['station'])}" placeholder="Any callsign">
+   <input id="station" name="station" value="{e(d['station'])}" placeholder="Any · * and ? ok" title="Start of a callsign (KD2), or wildcards: * any characters, ? one character (*-9, K?2*)">
    <label class="check"><input type="checkbox" name="never" value="1"{' checked' if never else ''}> Never acked only</label>
    <button type="submit">Filter</button>
   </form></div>
@@ -421,6 +436,7 @@ header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:fle
 .row{display:flex;gap:12px;align-items:center}.wrap{flex-wrap:wrap}.muted,small,dt{color:#52606D}
 .pill{display:flex;gap:8px;align-items:center;background:#fff;border:1px solid #E3E8EF;border-radius:999px;padding:8px 14px;font-size:14px}
 .dot{width:10px;height:10px;border-radius:50%}
+.reload{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:999px;background:#0F1B2D;color:#fff;text-decoration:none;font-size:14px;font-weight:600}.reload:hover{background:#1E293B;color:#fff}
 .tabs{display:flex;gap:4px;background:#fff;border:1px solid #E3E8EF;border-radius:999px;padding:4px}
 .tab{padding:8px 14px;border-radius:999px;color:#0F1B2D;text-decoration:none;font-size:14px}.tab.on{background:#0F1B2D;color:#fff;font-weight:600}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
@@ -438,7 +454,7 @@ header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:fle
 .cols,.labels{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:4px}
 .cols{flex:1;align-items:end;border-bottom:1px solid #CBD2DC;background-image:linear-gradient(#EEF2F7 1px,transparent 1px);background-size:100% 20%}
 .cols div{border-radius:3px 3px 0 0;min-height:1px}.labels{font-size:11px;color:#52606D;text-align:center}
-form label{font-size:13px;color:#52606D}input[name=station]{font:inherit;font-size:14px;padding:8px 12px;border:1px solid #CBD2DC;border-radius:8px;width:160px;min-height:36px}
+form label{font-size:13px;color:#52606D}input[name=station]{font:inherit;font-size:14px;padding:8px 12px;border:1px solid #CBD2DC;border-radius:8px;width:180px;min-height:36px}
 .check{display:flex;gap:6px;align-items:center;color:#0F1B2D}
 button{font:inherit;font-size:14px;padding:8px 14px;border:1px solid #0F1B2D;border-radius:8px;background:#0F1B2D;color:#fff;min-height:36px;cursor:pointer}
 .scroll{overflow-x:auto}.t{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}.t.wide{min-width:900px}
@@ -467,7 +483,7 @@ def make_handler(db_path: str, tz: ZoneInfo, hazards: Hazards):
             range_key = q.get("range", ["today"])[0]
             if range_key not in RANGES:
                 range_key = "today"
-            station = q.get("station", [""])[0][:12]
+            station = q.get("station", [""])[0][:20]
             try:
                 body = self.page(range_key, station, q.get("never", [""])[0] == "1")
                 status = 200

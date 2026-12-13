@@ -182,7 +182,7 @@ sqlite3 data/marinewx.db "SELECT ts, kind, detail FROM events ORDER BY id DESC L
 
 #### Dashboard
 
-`aprs_marinewx_dashboard.py` shows the history as a web page: requests and how many replies were delivered, what people asked for, requests by hour, recent conversations (filter by station, or show only replies that were never acked), stations, and the bot's health. Pick today, 7 days or 30 days; the page reloads every minute.
+`aprs_marinewx_dashboard.py` shows the history as a web page: requests and how many replies were delivered, what people asked for, requests by hour, recent conversations (filter by station, or show only replies that were never acked), stations, and the bot's health. Pick today, 7 days or 30 days; the page reloads every minute, or now with Reload now. The station filter matches the start of a callsign (`KD2` finds every KD2… station), or takes wildcards: `*` for any characters and `?` for one, so `*-9` finds every -9 SSID and `*ETU*` any callsign containing ETU.
 
 ```bash
 python3 aprs_marinewx_dashboard.py              # http://127.0.0.1:8080
