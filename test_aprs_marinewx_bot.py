@@ -13,7 +13,9 @@ from datetime import datetime
 from pathlib import Path
 
 from aprs_marinewx_bot import (HELP, RETRY_GAPS, UNAVAILABLE, UNKNOWN, Bot, pack,
-                               parse_message, server_name, short_period, zone_list)
+                               parse_message, parse_position, server_name, short_period,
+                               zone_list)
+from aprs_marinewx_grid import distance_bearing, grid_box, grid_center, normalize, to_grid
 from aprs_marinewx_db import MessageStore
 from aprs_marinewx_lora import APRS_MAX
 
@@ -288,6 +290,132 @@ class History(unittest.TestCase):
         self.assertEqual(texts(out)[0], "ack1")
         self.assertTrue(texts(out)[1].startswith("SandyHk"))
         self.assertEqual(len(self.warnings), 1)               # said once, not per message
+
+
+class Positions(unittest.TestCase):
+    """Where users are: read from their beacons, kept only as a grid square."""
+
+    NEWARK = "FN20vr"
+
+    def test_plain_position(self):
+        src, lat, lon = parse_position("N0TEST-7>APRS,TCPIP*:!4044.16N/07410.32W-hello")
+        self.assertEqual(src, "N0TEST-7")
+        self.assertEqual(to_grid(lat, lon), self.NEWARK)
+
+    def test_timestamped_and_third_party(self):
+        line = "N0TEST-7>APRS,TCPIP*:@092345z4044.16N/07410.32W>mobile"
+        self.assertEqual(to_grid(*parse_position(line)[1:]), self.NEWARK)
+        rf = "N0IGT-10>APLRG1,TCPIP*,qAC,T2X:}N0TEST-7>APRS,TCPIP,N0IGT-10*:=4044.16N/07410.32W-"
+        self.assertEqual(parse_position(rf)[0], "N0TEST-7")
+
+    def test_compressed_position_from_the_aprs_spec(self):
+        _, lat, lon = parse_position("N0TEST-7>APRS:!/5L!!<*e7>7P[")
+        self.assertAlmostEqual(lat, 49.5, places=3)
+        self.assertAlmostEqual(lon, -72.75, places=3)
+
+    def test_mic_e_position(self):
+        _, lat, lon = parse_position("N0TEST-9>404T1V,WIDE1-1:`f&<!!!>/")
+        self.assertEqual(to_grid(lat, lon), self.NEWARK)
+
+    def test_not_positions(self):
+        for line in [msg("SANDY"), "# keepalive", "N0TEST-7>APRS:>status text",
+                     "N0TEST-7>APRS:!garbage", "N0TEST-7>APRS:!0000.00N/00000.00W-",
+                     "N0TEST-7>APRS:!9500.00N/07410.32W-"]:
+            with self.subTest(line=line):
+                self.assertIsNone(parse_position(line))
+
+    def setUp(self):
+        self.positions = []
+        rec = self
+        class Spy:
+            def __getattr__(self, name):
+                if name == "position":
+                    return lambda *a: rec.positions.append(a)
+                return lambda *a, **k: None
+        self.bot, self.clock = make_bot(history=Spy())
+
+    def beacon(self, src="N0TEST-7", pos="4044.16N/07410.32W"):
+        self.bot.handle_line(f"{src}>APRS,TCPIP*:!{pos}-")
+
+    def test_only_users_positions_are_kept_and_only_as_a_grid(self):
+        self.beacon()                                            # hasn't used the bot
+        self.assertEqual(self.positions, [])
+        self.bot.handle_line(msg("SANDY"))
+        self.beacon()
+        self.assertEqual(self.positions, [("N0TEST-7", self.NEWARK, "APRS-IS")])
+
+    def test_unchanged_grid_is_stored_at_most_every_half_hour(self):
+        self.bot.handle_line(msg("SANDY"))
+        self.beacon()
+        self.clock.t += 60
+        self.beacon()                                            # same square, too soon
+        self.beacon(pos="4045.00N/07408.00W")                    # moved to another square
+        self.clock.t += 31 * 60
+        self.beacon(pos="4045.00N/07408.00W")                    # same square, half hour on
+        self.assertEqual([p[1] for p in self.positions], ["FN20vr", "FN20ws", "FN20ws"])
+
+    def test_filter_follows_users(self):
+        self.assertEqual(self.bot.aprs_filter(), f"g/{BOT}")
+        self.bot.handle_line(msg("SANDY", src="W1ABC-9"))
+        self.assertTrue(self.bot.filter_changed)
+        self.clock.t += 1
+        self.bot.handle_line(msg("HAZ", src="N0TEST-7", msgno="2"))
+        self.assertEqual(self.bot.aprs_filter(), f"g/{BOT} b/N0TEST-7/W1ABC-9")
+
+    def test_users_restored_from_history(self):
+        store = MessageStore(":memory:")
+        store.received("W1ABC-9", "SANDY", "1", "request")
+        store.received("N0TEST-7", "HAZ", "2", "request")
+        bot, _ = make_bot(history=store)
+        self.assertEqual(bot.aprs_filter(), f"g/{BOT} b/N0TEST-7/W1ABC-9")
+        self.assertFalse(bot.filter_changed)
+
+    def test_aprsfi_lookup_once_for_a_user_without_a_position(self):
+        asked = []
+        def lookup(call):
+            asked.append(call)
+            return 39.38, -74.43
+        self.bot.lookup_position = lookup
+        self.bot.handle_line(msg("SANDY", src="W1ABC-9"))
+        self.bot.do_lookups()
+        self.bot.handle_line(msg("HAZ", src="W1ABC-9", msgno="2"))
+        self.bot.do_lookups()
+        self.assertEqual(asked, ["W1ABC-9"])
+        self.assertEqual(self.positions, [("W1ABC-9", "FM29sj", "aprs.fi")])
+
+    def test_failed_lookup_does_not_stop_the_bot(self):
+        def down(call):
+            raise OSError("down")
+        self.bot.lookup_position = down
+        out = self.bot.handle_line(msg("SANDY", src="W1ABC-9"))
+        self.bot.do_lookups()
+        self.assertEqual(texts(out)[0], "ack1")
+        self.assertEqual(self.positions, [])
+
+    def test_positions_table(self):
+        store = MessageStore(":memory:")
+        store.position("N0TEST-7", "FN20vr", "APRS-IS")
+        self.assertEqual(store.db.execute("SELECT station, grid, source FROM positions").fetchall(),
+                         [("N0TEST-7", "FN20vr", "APRS-IS")])
+        with self.assertRaises(sqlite3.IntegrityError):         # a grid, never coordinates
+            store.db.execute("INSERT INTO positions (ts, station, grid, source) "
+                             "VALUES ('x', 'N0TEST-7', '40.7361,-74.1722', 'x')")
+
+
+class Grid(unittest.TestCase):
+    def test_grid_squares(self):
+        self.assertEqual(to_grid(40.736, -74.172), "FN20vr")
+        self.assertEqual(to_grid(39.38, -74.43), "FM29sj")
+        self.assertEqual(normalize("fn20VR"), "FN20vr")
+        self.assertIsNone(normalize("40.7,-74.1"))
+        s, w, n, e = grid_box("FN20vr")
+        self.assertTrue(s <= 40.736 < n and w <= -74.172 < e)
+        self.assertEqual(grid_box("FN20"), (40, -76, 41, -74))
+
+    def test_distance_and_bearing(self):
+        km, way = distance_bearing(*grid_center("FN20vr"), *grid_center("FM28nw"))
+        self.assertAlmostEqual(km, 208, delta=3)
+        self.assertEqual(way, "SSW")
 
 
 class Helpers(unittest.TestCase):

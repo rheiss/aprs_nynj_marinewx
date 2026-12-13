@@ -38,6 +38,8 @@ Hazards come from the NWS alerts service (`api.weather.gov`), not from the forec
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
 | `aprs_marinewx_bot.py` | APRS message bot: send it a zone name and it replies with the forecast. |
 | `aprs_marinewx_dashboard.py` | Web page showing the bot's history: requests, delivery, stations and the bot's health. |
+| `aprs_marinewx_grid.py` | Maidenhead grid squares and distances, for the bot's position handling and the dashboard map. |
+| `map_shapes.json` | Coastline and NWS marine zone outlines for the dashboard map (built by `tools/make_map_shapes.py`). |
 | `aprs_marinewx_db.py` | The bot's message history in SQLite: every message in and out, and whether each reply was acked. |
 | `fake_discord.py` | A pretend Discord webhook server on your own computer: shows each post as Discord would, checks Discord's size limits, and can fake failures. |
 | `fake_aprsis.py` | A pretend APRS-IS server on your own computer, for testing the bot without the real network. |
@@ -171,7 +173,9 @@ The bot connects to APRS-IS and receives only messages addressed to it, so it he
 
 #### Message history
 
-The bot keeps every message it receives and sends in a SQLite file, `data/marinewx.db` next to the script (the `data/` folder is gitignored). Set `MARINEWX_DB` in `.env` to keep it somewhere else, or to `off`. Each row is one message, with what was asked (the zone, `help`, `haz`, `unknown` or `limited`) and, for each reply, whether the station acked it or the bot gave up after 3 sends. A second table, `events`, records what the bot itself does: each start, connect, login (with the APRS-IS server's name), disconnect and NWS fetch or failure. The columns of both are described at the top of `aprs_marinewx_db.py`. If the file can't be written, the bot says so once in its log and keeps answering.
+The bot keeps every message it receives and sends in a SQLite file, `data/marinewx.db` next to the script (the `data/` folder is gitignored). Set `MARINEWX_DB` in `.env` to keep it somewhere else, or to `off`. Each row is one message, with what was asked (the zone, `help`, `haz`, `unknown` or `limited`) and, for each reply, whether the station acked it or the bot gave up after 3 sends. The bot also asks APRS-IS for the position reports of stations that have messaged it (up to the 50 most recent users), and stores each one **only as its 6-character grid square** (about 4 × 5 km, e.g. `FM29sj`), in a `positions` table. Exact positions are never stored or logged. A station that never sends a position, such as a phone app in internet mode, simply has none. With `APRSFI_API_KEY` set in `.env` (a free key from your aprs.fi account settings), the bot looks such a station up on aprs.fi once (at most every 6 hours), after it has replied.
+
+A second table, `events`, records what the bot itself does: each start, connect, login (with the APRS-IS server's name), disconnect and NWS fetch or failure. The columns of both are described at the top of `aprs_marinewx_db.py`. If the file can't be written, the bot says so once in its log and keeps answering.
 
 ```bash
 sqlite3 data/marinewx.db "SELECT ts, station, text, result FROM messages WHERE kind = 'request' ORDER BY id DESC LIMIT 20"
@@ -182,13 +186,13 @@ sqlite3 data/marinewx.db "SELECT ts, kind, detail FROM events ORDER BY id DESC L
 
 #### Dashboard
 
-`aprs_marinewx_dashboard.py` shows the history as a web page: requests and how many replies were delivered, what people asked for, requests by hour, recent conversations (filter by station, or show only replies that were never acked), stations, and the bot's health. Pick today, 7 days or 30 days; the page reloads every minute, or now with Reload now. The station filter matches the start of a callsign (`KD2` finds every KD2… station), or takes wildcards: `*` for any characters and `?` for one, so `*-9` finds every -9 SSID and `*ETU*` any callsign containing ETU.
+`aprs_marinewx_dashboard.py` shows the history as a web page: requests and how many replies were delivered, a map of where requests come from (each station's grid square, the five marine zones in their real NWS shapes, orange where a hazard is in effect, and the bot), distance and direction from the bot to each station, what people asked for, requests by hour, recent conversations (filter by station, or show only replies that were never acked), stations, and the bot's health. Pick today, 7 days or 30 days; the page reloads every minute, or now with Reload now. The station filter matches the start of a callsign (`KD2` finds every KD2… station), or takes wildcards: `*` for any characters and `?` for one, so `*-9` finds every -9 SSID and `*ETU*` any callsign containing ETU.
 
 ```bash
 python3 aprs_marinewx_dashboard.py              # http://127.0.0.1:8080
 ```
 
-It opens the database read-only and listens on 127.0.0.1 only. It has no login, so don't put it on a public address. On a server, reach it with `ssh -L 8080:localhost:8080 yourserver`. Settings: `--db` or `MARINEWX_DB`, `--port` or `MARINEWX_DASH_PORT`, `MARINEWX_TZ` (default `America/New_York`).
+It opens the database read-only and listens on 127.0.0.1 only. It has no login, so don't put it on a public address. On a server, reach it with `ssh -L 8080:localhost:8080 yourserver`. Settings: `--db` or `MARINEWX_DB`, `--port` or `MARINEWX_DASH_PORT`, `MARINEWX_TZ` (default `America/New_York`), and `MARINEWX_BOT_GRID`, the bot's location as a grid square (e.g. `FN20vr` for Newark NJ), which puts the bot on the map and turns on distances. The map outlines come from `map_shapes.json` in the repo, so the dashboard fetches nothing for them; rebuild that file with `python3 tools/make_map_shapes.py` only if the zones change.
 
 To see a reply without connecting to anything:
 

@@ -32,6 +32,14 @@ can read it at the same time (WAL mode). Tables:
               nws_failed an NWS fetch failed (detail: what, and the error)
     detail    text, as above
 
+  positions where the bot's users are, as grid squares only
+    id        row id
+    ts        UTC time, as above
+    station   the station's callsign (only stations that messaged the bot)
+    grid      its 6-character Maidenhead grid square, e.g. FN20vr (about 4 x 5 km).
+              Exact positions are never stored: they're rounded to the square first.
+    source    APRS-IS (the station's own beacon) or aprs.fi (looked up)
+
 Examples: replies that never reached the station, and restarts today
     SELECT ts, station, text FROM messages WHERE status = 'expired';
     SELECT ts, detail FROM events WHERE kind = 'start' AND ts >= date('now');
@@ -40,7 +48,7 @@ Examples: replies that never reached the station, and restarts today
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
@@ -66,6 +74,14 @@ CREATE TABLE IF NOT EXISTS events (
     detail TEXT
 );
 CREATE INDEX IF NOT EXISTS events_kind ON events (kind, ts);
+CREATE TABLE IF NOT EXISTS positions (
+    id      INTEGER PRIMARY KEY,
+    ts      TEXT NOT NULL,
+    station TEXT NOT NULL,
+    grid    TEXT NOT NULL CHECK (length(grid) IN (4, 6)),
+    source  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS positions_station ON positions (station, id);
 """
 
 
@@ -132,6 +148,23 @@ class MessageStore:
     def event(self, kind: str, detail: str | None = None) -> None:
         self._write("INSERT INTO events (ts, kind, detail) VALUES (?, ?, ?)",
                     (self.now(), kind, detail))
+
+    def position(self, station: str, grid: str, source: str) -> None:
+        """grid: a 4- or 6-character grid square, never an exact position."""
+        self._write("INSERT INTO positions (ts, station, grid, source) VALUES (?, ?, ?, ?)",
+                    (self.now(), station, grid, source))
+
+    def recent_stations(self, days: int = 30, limit: int = 50) -> list[str]:
+        """Stations that sent the bot a request in the last `days`, most recent first."""
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        try:
+            rows = self.db.execute("SELECT station FROM messages WHERE kind = 'request' "
+                                   "AND ts >= ? GROUP BY station ORDER BY max(id) DESC "
+                                   "LIMIT ?", (since, limit)).fetchall()
+        except sqlite3.Error as e:
+            self.warn(f"Message history: read failed ({e})")
+            return []
+        return [r[0] for r in rows]
 
     def close(self) -> None:
         self.db.close()

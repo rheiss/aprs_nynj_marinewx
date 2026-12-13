@@ -9,7 +9,8 @@ without touching the real APRS network. Nothing leaves your machine.
 Then type in terminal 1. Each line is sent to the bot as an APRS message:
   SANDY 2                  from the test station N0TEST-7
   W1ABC-9> HAZ             from another station
-  !<raw packet line>       exactly as typed, e.g. a position or a bulletin
+  !<raw packet line>       exactly as typed, e.g. a position or a bulletin:
+                           !N0TEST-7>APRS,TCPIP*:!4044.16N/07410.32W-  (a position)
   quit                     stop
 
 The bot's replies are printed, and acked the way a real radio would ack them.
@@ -72,6 +73,9 @@ class FakeAPRSIS:
             print(f"[bot logged in as {self.bot}: {line.split(' pass ')[0]} ...]")
             self.write(f"# logresp {self.bot} verified, server FAKE")
             print("Type a message for the bot (e.g. SANDY 2, HAZ, HELP):")
+            return
+        if line.startswith("#filter"):
+            print(f"[bot filter now: {line[8:].strip()}]")
             return
         if line.startswith("#"):
             return

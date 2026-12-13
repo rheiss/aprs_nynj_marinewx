@@ -18,8 +18,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aprs_marinewx_bot import RETRY_GAPS, Bot
-from aprs_marinewx_dashboard import (Hazards, describe_hazards, load, make_handler,
-                                     render, station_matches)
+from aprs_marinewx_dashboard import (Hazards, describe_hazards, load, load_shapes,
+                                     make_handler, render, render_map, station_matches)
 from aprs_marinewx_db import MessageStore
 from aprs_marinewx_discord import hazards_by_zone
 
@@ -166,6 +166,75 @@ class Numbers(unittest.TestCase):
         self.assertIn("No requests in this period", render(d, None, "x.db", 0))
 
 
+class Map(unittest.TestCase):
+    def setUp(self):
+        self.s = Scene()
+        self.shapes = load_shapes()
+
+    def place(self, call, grid, source="APRS-IS"):
+        self.s.store.position(call, grid, source)
+
+    def test_shapes_file(self):
+        self.assertEqual(sorted(self.shapes["zones"]), ["ANZ338", "ANZ450", "ANZ451", "ANZ452", "ANZ453"])
+        self.assertTrue(self.shapes["land"])
+
+    def test_stations_get_grid_distance_and_direction(self):
+        self.s.ask("SANDY", src="WB2MNO-7", msgno="1")
+        self.s.ask("SANDY", src="W1ABC-9", msgno="1")
+        self.place("WB2MNO-7", "FM28nw")
+        self.place("W1ABC-9", "FN20vr", "aprs.fi")
+        self.place("W1ABC-9", "FM29sj")                         # the latest one counts
+        d = self.s.load(bot_grid="fn20VR")
+        rows = {r["station"]: r for r in d["stations"]}
+        self.assertEqual((rows["WB2MNO-7"]["grid"], rows["WB2MNO-7"]["way"]), ("FM28nw", "SSW"))
+        self.assertAlmostEqual(rows["WB2MNO-7"]["km"], 208, delta=3)
+        self.assertEqual((rows["W1ABC-9"]["grid"], rows["W1ABC-9"]["source"]), ("FM29sj", "APRS-IS"))
+        self.assertEqual(d["where"]["farthest"]["station"], "WB2MNO-7")
+        self.assertEqual(d["bot_grid"], "FN20vr")
+
+    def test_station_without_a_position(self):
+        self.s.ask("SANDY", src="N0TEST-7", msgno="1")
+        d = self.s.load(bot_grid="FN20vr")
+        self.assertIsNone(d["stations"][0]["grid"])
+        self.assertEqual(d["where"]["unknown"], 1)
+        self.assertIn("No position yet", render(d, [], "x.db", 1, self.shapes))
+
+    def test_map_draws_squares_bot_and_hazard_zones(self):
+        self.s.ask("SANDY", src="W1ABC-9", msgno="1")
+        self.s.ask("HAZ", src="W1ABC-9", msgno="2")
+        self.s.ask("HAZ", src="N0FAR-1", msgno="1")
+        self.place("W1ABC-9", "FM29sj")
+        self.place("N0FAR-1", "EM10aa")                         # Texas: off the map
+        svg, outside = render_map(self.s.load(bot_grid="FN20vr"), self.shapes, {"ANZ450"})
+        self.assertEqual(outside, 1)
+        self.assertEqual(svg.count('class="sq"'), 1)
+        self.assertIn("W1ABC-9 · 2", svg)
+        self.assertIn('class="bot"', svg)
+        self.assertEqual(svg.count('class="zone hz"'), len(self.shapes["zones"]["ANZ450"]))
+
+    def test_stations_in_one_square_share_a_box(self):
+        for call in ("N0AAA-1", "N0BBB-2"):
+            self.s.ask("SANDY", src=call, msgno="1")
+            self.place(call, "FM29sj")
+        svg, _ = render_map(self.s.load(), self.shapes)
+        self.assertEqual(svg.count('class="sq"'), 1)
+        self.assertIn("2 stations · 2", svg)
+        self.assertNotIn('class="bot"', svg)                    # no bot grid set
+
+    def test_map_text_is_escaped(self):
+        self.s.ask("SANDY", src="N0<B>-1", msgno="1")
+        self.place("N0<B>-1", "FM29sj")
+        svg, _ = render_map(self.s.load(), self.shapes)
+        self.assertNotIn("<B>", svg)
+
+    def test_without_shapes_or_positions_table(self):
+        self.s.ask("SANDY", msgno="1")
+        self.s.store.db.execute("DROP TABLE positions")
+        d = self.s.load(bot_grid="FN20vr")
+        self.assertIsNone(d["stations"][0]["grid"])
+        self.assertIn("make_map_shapes", render(d, [], "x.db", 1, None))
+
+
 class Page(unittest.TestCase):
     def test_text_from_the_air_is_escaped(self):
         s = Scene()
@@ -193,7 +262,7 @@ class Page(unittest.TestCase):
             store.event("login", "T2FINLAND")
             store.received("N0TEST-7", "SANDY", "1", "request")
             store.close()
-            handler = make_handler(path, TZ, Hazards(fetch=lambda: ALERTS))
+            handler = make_handler(path, TZ, Hazards(fetch=lambda: ALERTS), "FN20vr", load_shapes())
             server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -206,6 +275,8 @@ class Page(unittest.TestCase):
                 self.assertIn('class="reload" href="?range=7d&amp;station=N0TEST"', page)
                 self.assertIn("N0TEST-7", page)
                 self.assertIn("T2FINLAND", page)
+                self.assertIn('<svg class="map"', page)
+                self.assertIn('class="zone hz"', page)              # sample alerts: Gale Watch
                 with self.assertRaises(urllib.error.HTTPError) as err:
                     urllib.request.urlopen(base + "/other")
                 self.assertEqual(err.exception.code, 404)

@@ -18,6 +18,11 @@ silence) and caches NWS data for 15 minutes.
 Every message in and out is kept in SQLite (aprs_marinewx_db.py), by default in
 data/marinewx.db next to this script. Set MARINEWX_DB to another path, or to "off".
 
+It also asks APRS-IS for the position reports of stations that have messaged it, and
+keeps each one only as its 6-character grid square (about 4 x 5 km), never the exact
+spot. With APRSFI_API_KEY set, a station with no position heard yet is looked up once
+on aprs.fi.
+
 Usage:
   python3 aprs_marinewx_bot.py --ask "SANDY 2"                  # print a reply; no APRS-IS
   python3 aprs_marinewx_bot.py --ask HAZ --samples samples      # same, from saved files
@@ -38,15 +43,18 @@ import re
 import socket
 import sys
 import time
-from datetime import datetime, timezone
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from aprs_marinewx_db import MessageStore
+from aprs_marinewx_grid import to_grid
 from aprs_marinewx_discord import ZONES, fetch_zone_text, parse_zone_forecast
 from aprs_marinewx_lora import (APRS_MAX, SHORT, TOCALL, bulletin_text, fetch_alerts,
                                 format_hazard, hazards_by_zone, wind_seas)
 
-VERSION = "marinewx-bot 0.1"
+VERSION = "marinewx-bot 0.2"
 DEFAULT_SERVER = "rotate.aprs2.net:14580"
 DEFAULT_DB = Path(__file__).resolve().parent / "data" / "marinewx.db"
 
@@ -57,6 +65,10 @@ RATE_WINDOW, RATE_MAX = 300, 6   # answers per station per window
 HELP_EVERY = 30 * 60             # "unknown command" reply at most this often per station
 MAX_PERIODS = 3
 MAX_REPLIES = 4                  # messages per answer
+MAX_TRACKED = 50                 # stations whose positions we ask APRS-IS for
+POSITION_EVERY = 30 * 60         # store an unchanged grid square at most this often
+LOOKUP_EVERY = 6 * 3600          # aprs.fi lookups per station at most this often
+APRSFI_URL = "https://api.aprs.fi/api/get?name={call}&what=loc&apikey={key}&format=json"
 
 ALIASES = {
     "ANZ338": ("338", "NYH", "NYC", "HARBOR", "NYHARBOR"),
@@ -103,6 +115,111 @@ def parse_message(line: str):
         body, _, msgno = body.rpartition("{")
         msgno = msgno.split("}", 1)[0][:5] or None   # reply-ack form "{MM}AA" -> "MM"
     return src, m.group(1).strip().upper(), body.strip(), msgno
+
+
+_PLAIN = re.compile(r"^(\d{2})([0-9 ]{2}\.[0-9 ]{2})([NS]).(\d{3})([0-9 ]{2}\.[0-9 ]{2})([EW])")
+
+
+def parse_position(line: str):
+    """'SRC>DEST,PATH:!4044.16N/07410.32W-...' -> (src, lat, lon), or None for anything
+    that isn't a position report. Reads plain, compressed and Mic-E positions."""
+    if line.startswith("#") or ":" not in line:
+        return None
+    header, _, payload = line.partition(":")
+    if ">" not in header or not payload:
+        return None
+    if payload.startswith("}"):                 # third-party packet: look inside
+        return parse_position(payload[1:])
+    src, _, rest = header.partition(">")
+    dest = rest.split(",", 1)[0]
+    kind, body = payload[0], payload[1:]
+    try:
+        if kind in "!=":
+            pos = _plain_or_compressed(body)
+        elif kind in "/@":                      # after a 7-character timestamp
+            pos = _plain_or_compressed(body[7:])
+        elif kind in "`'":
+            pos = _mic_e(dest, body)
+        else:
+            return None
+    except (ValueError, IndexError):
+        return None
+    if pos is None:
+        return None
+    lat, lon = pos
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+        return None
+    return src.strip().upper(), lat, lon
+
+
+def _plain_or_compressed(body: str):
+    if m := _PLAIN.match(body):
+        lat = int(m[1]) + float(m[2].replace(" ", "0")) / 60
+        lon = int(m[4]) + float(m[5].replace(" ", "0")) / 60
+        return (-lat if m[3] == "S" else lat), (-lon if m[6] == "W" else lon)
+    table = body[:1]
+    if len(body) >= 9 and (table in "/\\" or "A" <= table <= "Z" or "a" <= table <= "j"):
+        return 90 - _base91(body[1:5]) / 380926, -180 + _base91(body[5:9]) / 190463
+    return None
+
+
+def _base91(chars: str) -> int:
+    n = 0
+    for c in chars:
+        if not 33 <= ord(c) <= 123:
+            raise ValueError("not base 91")
+        n = n * 91 + ord(c) - 33
+    return n
+
+
+def _mic_e(dest: str, body: str):
+    """Mic-E (Kenwood, Yaesu, many trackers): latitude in the destination call,
+    longitude in the first three bytes of the body."""
+    d = dest.split("-")[0]
+    if len(d) < 6 or len(body) < 3:
+        return None
+    digits = ""
+    for c in d[:6]:
+        if c.isdigit():
+            digits += c
+        elif "A" <= c <= "J":
+            digits += str(ord(c) - 65)
+        elif "P" <= c <= "Y":
+            digits += str(ord(c) - 80)
+        elif c in "KLZ":                          # position ambiguity
+            digits += "0"
+        else:
+            return None
+    lat = int(digits[:2]) + (int(digits[2:4]) + int(digits[4:6]) / 100) / 60
+    north, offset, west = ("P" <= d[3] <= "Z"), ("P" <= d[4] <= "Z"), ("P" <= d[5] <= "Z")
+    deg = ord(body[0]) - 28 + (100 if offset else 0)
+    if 180 <= deg <= 189:
+        deg -= 80
+    elif 190 <= deg <= 199:
+        deg -= 190
+    mins, hundredths = ord(body[1]) - 28, ord(body[2]) - 28
+    if mins >= 60:
+        mins -= 60
+    if not (0 <= deg <= 179 and 0 <= mins <= 59 and 0 <= hundredths <= 99):
+        return None
+    lon = deg + (mins + hundredths / 100) / 60
+    return (lat if north else -lat), (-lon if west else lon)
+
+
+def aprsfi_lookup(key: str, timeout: int = 10):
+    """A lookup_position for Bot: a station's last position on aprs.fi, if heard in
+    the last 30 days. The key is never logged."""
+    def lookup(call: str):
+        url = APRSFI_URL.format(call=urllib.parse.quote(call), key=urllib.parse.quote(key))
+        req = urllib.request.Request(url, headers={"User-Agent": f"{VERSION} (aprs_nynj_marinewx)"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.load(resp)
+        for entry in data.get("entries") or []:
+            heard = datetime.fromtimestamp(int(entry.get("lasttime", 0)), timezone.utc)
+            if datetime.now(timezone.utc) - heard <= timedelta(days=30):
+                return float(entry["lat"]), float(entry["lng"])
+        return None
+    return lookup
 
 
 def clean(text: str) -> str:
@@ -163,9 +280,10 @@ class Bot:
 
     def __init__(self, callsign: str, fetch_forecast=fetch_zone_text, fetch_hazards=None,
                  clock=time.monotonic, now=lambda: datetime.now(timezone.utc),
-                 history=None):
+                 history=None, lookup_position=None):
         self.call = callsign.upper()
         self.history = history or NoHistory()
+        self.lookup_position = lookup_position      # call -> (lat, lon) or None, e.g. aprs.fi
         self.fetch_forecast = fetch_forecast
         self.fetch_hazards = fetch_hazards or (lambda: fetch_alerts([z for z, _ in ZONES]))
         self.clock, self.now = clock, now
@@ -179,10 +297,21 @@ class Bot:
         # before a restart treats a new "{1" as a duplicate, acks it and never shows
         # it. Seconds climb faster than we send, so a restart lands past old numbers.
         self.next_id = int(time.time()) % 99999 + 1
+        # Stations that use the bot, most recent first: we ask APRS-IS for their
+        # positions. Restored from the history so a restart keeps following them.
+        self.users: dict = {c: -1.0 - i for i, c in
+                            enumerate(self.history.recent_stations() or [])}
+        self.filter_changed = False
+        self.located: dict = {}     # station -> (grid, when stored)
+        self.looked_up: dict = {}   # station -> when we last asked aprs.fi
+        self.to_look_up: list = []
 
     # -- incoming --
 
     def handle_line(self, line: str) -> list[str]:
+        if pos := parse_position(line):
+            self.note_position(*pos, source="APRS-IS")
+            return []
         p = parse_message(line)
         if p is None:
             return []
@@ -198,6 +327,7 @@ class Bot:
 
         now = self.clock()
         self._forget(now)
+        self.note_user(src, now)
         out = []
         if msgno:
             key = (src, msgno)
@@ -217,6 +347,49 @@ class Bot:
         for reply in replies[:MAX_REPLIES]:
             out.append(self.send(src, reply, row))
         return out
+
+    # -- where users are --
+
+    def note_user(self, src: str, now: float) -> None:
+        if src not in self.users:
+            self.filter_changed = True
+        self.users[src] = now
+        if (self.lookup_position and src not in self.located and src not in self.to_look_up
+                and now - self.looked_up.get(src, -LOOKUP_EVERY) >= LOOKUP_EVERY):
+            self.to_look_up.append(src)
+
+    def note_position(self, station: str, lat: float, lon: float, source: str) -> None:
+        """Keep a user's position as its grid square only, never the exact spot."""
+        if station not in self.users:
+            return                                   # not someone who used the bot
+        grid, now = to_grid(lat, lon), self.clock()
+        last = self.located.get(station)
+        if last and last[0] == grid and now - last[1] < POSITION_EVERY:
+            return
+        self.located[station] = (grid, now)
+        self.history.position(station, grid, source)
+        log(f"Position {station} {grid} ({source})")
+
+    def aprs_filter(self) -> str:
+        """APRS-IS filter: messages to us, plus everything from recent users (b/)."""
+        calls = sorted(self.users, key=self.users.get, reverse=True)[:MAX_TRACKED]
+        return f"g/{self.call}" + (f" b/{'/'.join(calls)}" if calls else "")
+
+    def do_lookups(self) -> None:
+        """Ask aprs.fi for users with no position heard yet. Called after replies
+        are sent, so a slow lookup never delays an answer."""
+        while self.to_look_up:
+            call = self.to_look_up.pop(0)
+            self.looked_up[call] = self.clock()
+            if call in self.located:
+                continue
+            try:
+                pos = self.lookup_position(call)
+            except Exception as e:
+                log(f"aprs.fi lookup for {call} failed: {type(e).__name__}")
+                continue
+            if pos:
+                self.note_position(call, *pos, source="aprs.fi")
 
     def answer(self, src: str, text: str, now: float) -> tuple[str, list[str]]:
         """(what was asked, for the history: a zone, help, haz, unknown, limited
@@ -352,7 +525,8 @@ def run(bot: Bot, server: str, passcode: str) -> None:
                 log(f"Connected to {server}")
                 bot.history.event("connected", server)
                 s.sendall(f"user {bot.call} pass {passcode} vers {VERSION} "
-                          f"filter g/{bot.call}\r\n".encode())
+                          f"filter {bot.aprs_filter()}\r\n".encode())
+                bot.filter_changed = False
                 buf, last_rx = b"", time.monotonic()
                 while True:
                     try:
@@ -374,7 +548,8 @@ def run(bot: Bot, server: str, passcode: str) -> None:
                             bot.history.event("login", server_name(line))
                             backoff = 5
                         elif line and not line.startswith("#"):
-                            log(f"RX {line}")
+                            if parse_message(line):   # positions: never log the exact spot
+                                log(f"RX {line}")
                             try:
                                 out = bot.handle_line(line)
                             except Exception as e:     # a bug must not kill the bot
@@ -382,6 +557,12 @@ def run(bot: Bot, server: str, passcode: str) -> None:
                                 out = []
                             transmit(s, out)
                     transmit(s, bot.due_retries())
+                    if bot.filter_changed:
+                        bot.filter_changed = False
+                        log(f"Filter now {bot.aprs_filter()}")
+                        s.sendall(f"#filter {bot.aprs_filter()}\r\n".encode())
+                    if bot.to_look_up:
+                        bot.do_lookups()
                     if time.monotonic() - last_rx > 120:
                         raise ConnectionError("nothing from the server for 2 minutes")
         except (OSError, ConnectionError) as e:
@@ -440,7 +621,8 @@ def main() -> int:
             return 2
     log(f"{VERSION} as {callsign}, server {args.server}. Ctrl-C to stop.")
     history = open_history(os.environ.get("MARINEWX_DB", str(DEFAULT_DB)))
-    bot = Bot(callsign, history=history)
+    key = os.environ.get("APRSFI_API_KEY", "").strip()
+    bot = Bot(callsign, history=history, lookup_position=aprsfi_lookup(key) if key else None)
     bot.history.event("start", f"{VERSION} as {callsign}")
     try:
         run(bot, args.server, passcode)

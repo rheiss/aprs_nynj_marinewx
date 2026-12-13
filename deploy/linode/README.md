@@ -134,7 +134,9 @@ To view it, on your own computer:
 ssh -L 8080:localhost:8080 root@YOUR-LINODE
 ```
 
-Leave that session open and go to http://localhost:8080. If port 8080 is taken (on the server or on your computer), set `MARINEWX_DASH_PORT` in `.env` and change both 8080s in the `ssh` command. Times are shown in New York time; set `MARINEWX_TZ` to change that.
+Leave that session open and go to http://localhost:8080.
+
+For the map, put the bot's grid square in `.env`, e.g. `MARINEWX_BOT_GRID=FN20vr` for a server in Newark, then `systemctl restart marinewx-dashboard`. Without it the map still shows stations, just without the bot and distances. If port 8080 is taken (on the server or on your computer), set `MARINEWX_DASH_PORT` in `.env` and change both 8080s in the `ssh` command. Times are shown in New York time; set `MARINEWX_TZ` to change that.
 
 ## 5. The schedule
 
