@@ -37,6 +37,7 @@ Hazards come from the NWS alerts service (`api.weather.gov`), not from the forec
 | `aprs_marinewx_discord_lambda.py` | AWS Lambda version. It posts the same forecasts to Discord, reusing the code in `aprs_marinewx_discord.py`. |
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
 | `aprs_marinewx_bot.py` | APRS message bot: send it a zone name and it replies with the forecast. |
+| `aprs_marinewx_db.py` | The bot's message history in SQLite: every message in and out, and whether each reply was acked. |
 | `fake_discord.py` | A pretend Discord webhook server on your own computer: shows each post as Discord would, checks Discord's size limits, and can fake failures. |
 | `fake_aprsis.py` | A pretend APRS-IS server on your own computer, for testing the bot without the real network. |
 | `test_aprs_marinewx_discord.py` | Tests for the Discord embeds, hazards and beach alerts. |
@@ -162,9 +163,19 @@ To check a run, look for `<--- Got from TNC (KISS)` in the iGate's serial log, a
 | `HAZ` | `ANZ338 GaleWtch fm Mon 4P; ANZ450-453 GaleWtch fm Mon 1P` |
 | `HELP` or `?` | the command list |
 
-Zone names: `NYH` (ANZ338), `SANDY` (ANZ450), `MANASQ` or `LBI` (ANZ451), `AC` (ANZ452), `CAPEMAY` (ANZ453).
+Zone names: `NYH` or `NYC` (ANZ338), `SANDY` (ANZ450), `MANASQ` or `LBI` (ANZ451), `AC` (ANZ452), `CAPEMAY` (ANZ453).
 
 The bot connects to APRS-IS and receives only messages addressed to it, so it hears questions from anywhere: from radios through any iGate, and from apps. It acks every message and resends each reply until that's acked (3 tries at most). It answers a station at most 6 times in 5 minutes. Going over gets one notice (`Limit 6 requests per 5 min. Try again in 3 min`) and then silence until the window clears. It sends the "unknown command" reply at most once in 30 minutes per station (so two bots can't keep answering each other), and reuses NWS data for 15 minutes.
+
+#### Message history
+
+The bot keeps every message it receives and sends in a SQLite file, `data/marinewx.db` next to the script (the `data/` folder is gitignored). Set `MARINEWX_DB` in `.env` to keep it somewhere else, or to `off`. Each row is one message, with what was asked (the zone, `help`, `haz`, `unknown` or `limited`) and, for each reply, whether the station acked it or the bot gave up after 3 sends. The columns are described at the top of `aprs_marinewx_db.py`. If the file can't be written, the bot says so once in its log and keeps answering.
+
+```bash
+sqlite3 data/marinewx.db "SELECT ts, station, text, result FROM messages WHERE kind = 'request' ORDER BY id DESC LIMIT 20"
+sqlite3 data/marinewx.db "SELECT ts, station, text FROM messages WHERE status = 'expired'"   # never acked
+sqlite3 data/marinewx.db "SELECT result, count(*) FROM messages WHERE kind = 'request' GROUP BY result"
+```
 
 To see a reply without connecting to anything:
 

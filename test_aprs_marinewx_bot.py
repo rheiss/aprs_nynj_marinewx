@@ -5,6 +5,7 @@ Tests for the APRS bot's message handling. Standard library only, no network:
 """
 
 import json
+import sqlite3
 import time
 import unittest
 from unittest import mock
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from aprs_marinewx_bot import (HELP, RETRY_GAPS, UNAVAILABLE, UNKNOWN, Bot, pack,
                                parse_message, short_period, zone_list)
+from aprs_marinewx_db import MessageStore
 from aprs_marinewx_lora import APRS_MAX
 
 SAMPLES = Path(__file__).parent / "samples"
@@ -82,6 +84,12 @@ class Replies(unittest.TestCase):
                 got = texts(bot.handle_line(msg(cmd))[1:])
                 self.assertEqual(len(got), 2)
                 self.assertEqual(got[1], "Tngt SW5-10 2ft; Sun S5-15G20 2-3ft")
+
+    def test_nyc_is_ny_harbor(self):
+        for cmd in ("NYC", "nyc", "NYH"):
+            with self.subTest(cmd=cmd):
+                bot, _ = make_bot()
+                self.assertTrue(texts(bot.handle_line(msg(cmd)))[1].startswith("NYHarbor"))
 
     def test_hazards_grouped(self):
         bot, _ = make_bot()
@@ -197,6 +205,62 @@ class Etiquette(unittest.TestCase):
         clock.t += 16 * 60
         bot.handle_line(msg("SANDY", src="N3C"))
         self.assertEqual(calls, ["ANZ450", "ANZ450"])
+
+
+class History(unittest.TestCase):
+    """Every message in and out lands in SQLite, with what it was and how it ended."""
+
+    def setUp(self):
+        self.warnings = []
+        self.store = MessageStore(":memory:", now=lambda: "2026-12-12T21:43:08+00:00",
+                                  warn=self.warnings.append)
+        self.bot, self.clock = make_bot(history=self.store)
+
+    def rows(self, where="1"):
+        self.store.db.row_factory = sqlite3.Row
+        return [dict(r) for r in self.store.db.execute(
+            f"SELECT * FROM messages WHERE {where} ORDER BY id")]
+
+    def test_request_ack_and_reply(self):
+        reply = self.bot.handle_line(msg("Lbi", msgno="2I"))[1]
+        our_no = reply.rsplit("{", 1)[1]
+        req, ack, rep = self.rows()
+        self.assertEqual((req["dir"], req["kind"], req["text"], req["msgno"], req["result"]),
+                         ("rx", "request", "Lbi", "2I", "ANZ451"))
+        self.assertEqual((ack["dir"], ack["kind"], ack["text"]), ("tx", "ack", "ack2I"))
+        self.assertEqual((rep["dir"], rep["kind"], rep["msgno"], rep["reply_to"], rep["status"]),
+                         ("tx", "reply", our_no, req["id"], "pending"))
+        self.bot.handle_line(msg(f"ack{our_no}", msgno=None))
+        rep = self.rows("kind = 'reply'")[0]
+        self.assertEqual((rep["status"], rep["done_at"]), ("acked", "2026-12-12T21:43:08+00:00"))
+        self.assertEqual(self.rows("kind = 'ack' AND dir = 'rx'")[0]["text"], f"ack{our_no}")
+
+    def test_results(self):
+        for i, cmd in enumerate(["NYC", "help", "HAZ", "what?"]):
+            self.bot.handle_line(msg(cmd, msgno=str(i)))
+        got = [r["result"] for r in self.rows("kind = 'request'")]
+        self.assertEqual(got, ["ANZ338", "help", "haz", "unknown"])
+
+    def test_duplicate_is_logged_but_not_answered(self):
+        self.bot.handle_line(msg("SANDY", msgno="7"))
+        self.bot.handle_line(msg("SANDY", msgno="7"))
+        self.assertEqual([r["kind"] for r in self.rows("dir = 'rx'")], ["request", "duplicate"])
+        self.assertEqual(len(self.rows("kind = 'reply'")), 1)
+
+    def test_resends_counted_then_expired(self):
+        self.bot.handle_line(msg("SANDY"))
+        for _ in range(10):
+            self.clock.t += max(RETRY_GAPS)
+            self.bot.due_retries()
+        rep = self.rows("kind = 'reply'")[0]
+        self.assertEqual((rep["sends"], rep["status"]), (len(RETRY_GAPS), "expired"))
+
+    def test_broken_database_does_not_stop_replies(self):
+        self.store.db.close()
+        out = self.bot.handle_line(msg("SANDY"))
+        self.assertEqual(texts(out)[0], "ack1")
+        self.assertTrue(texts(out)[1].startswith("SandyHk"))
+        self.assertEqual(len(self.warnings), 1)               # said once, not per message
 
 
 class Helpers(unittest.TestCase):

@@ -8,12 +8,15 @@ Commands (case doesn't matter):
   SANDY 3                   also the next periods, up to 3 in all
   HAZ                       active hazards for all five zones
   HELP  (or ?)              the command list
-Zones: NYH (ANZ338), SANDY (ANZ450), MANASQ/LBI (ANZ451), AC (ANZ452), CAPEMAY (ANZ453)
+Zones: NYH/NYC (ANZ338), SANDY (ANZ450), MANASQ/LBI (ANZ451), AC (ANZ452), CAPEMAY (ANZ453)
 
 It logs into APRS-IS, receives only messages addressed to it, acks each one, and
 answers. Replies are retried until acked (3 tries). To keep airtime and NWS polite,
 it answers a station at most 6 times per 5 minutes (going over gets one notice, then
 silence) and caches NWS data for 15 minutes.
+
+Every message in and out is kept in SQLite (aprs_marinewx_db.py), by default in
+data/marinewx.db next to this script. Set MARINEWX_DB to another path, or to "off".
 
 Usage:
   python3 aprs_marinewx_bot.py --ask "SANDY 2"                  # print a reply; no APRS-IS
@@ -38,12 +41,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from aprs_marinewx_db import MessageStore
 from aprs_marinewx_discord import ZONES, fetch_zone_text, parse_zone_forecast
 from aprs_marinewx_lora import (APRS_MAX, SHORT, TOCALL, bulletin_text, fetch_alerts,
                                 format_hazard, hazards_by_zone, wind_seas)
 
 VERSION = "marinewx-bot 0.1"
 DEFAULT_SERVER = "rotate.aprs2.net:14580"
+DEFAULT_DB = Path(__file__).resolve().parent / "data" / "marinewx.db"
 
 CACHE_SECONDS = 15 * 60          # reuse NWS data this long
 RETRY_GAPS = (45, 90, 120)       # wait after each send of a reply; 3 sends, then give up
@@ -54,7 +59,7 @@ MAX_PERIODS = 3
 MAX_REPLIES = 4                  # messages per answer
 
 ALIASES = {
-    "ANZ338": ("338", "NYH", "HARBOR", "NYHARBOR"),
+    "ANZ338": ("338", "NYH", "NYC", "HARBOR", "NYHARBOR"),
     "ANZ450": ("450", "SANDY", "SANDYHOOK"),
     "ANZ451": ("451", "MANASQ", "MANASQUAN", "LBI", "BARNEGAT"),
     "ANZ452": ("452", "AC", "ACY", "ATLANTICCITY"),
@@ -143,14 +148,24 @@ def zone_list(zones: list[str]) -> str:
 # ---- The bot ----------------------------------------------------------------
 
 
+class NoHistory:
+    """Stands in for MessageStore when history is off: every call does nothing."""
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: None
+
+
+
 class Bot:
     """Message handling with no networking, so it can be tested on its own.
     handle_line() takes one line from APRS-IS and returns the lines to send back;
     due_retries() returns replies to resend because no ack came."""
 
     def __init__(self, callsign: str, fetch_forecast=fetch_zone_text, fetch_hazards=None,
-                 clock=time.monotonic, now=lambda: datetime.now(timezone.utc)):
+                 clock=time.monotonic, now=lambda: datetime.now(timezone.utc),
+                 history=None):
         self.call = callsign.upper()
+        self.history = history or NoHistory()
         self.fetch_forecast = fetch_forecast
         self.fetch_hazards = fetch_hazards or (lambda: fetch_alerts([z for z, _ in ZONES]))
         self.clock, self.now = clock, now
@@ -174,54 +189,66 @@ class Bot:
         src, addressee, text, msgno = p
         if addressee != self.call or src == self.call:
             return []
-        if m := re.fullmatch(r"(?:ack|rej)(\w{1,5})(?:\}\w*)?", text):   # about one of our replies
-            self.pending.pop(m.group(1), None)
+        if m := re.fullmatch(r"(ack|rej)(\w{1,5})(?:\}\w*)?", text):   # about one of our replies
+            self.history.received(src, text, None, m.group(1))
+            if self.pending.pop(m.group(2), None):
+                self.history.finished(src, m.group(2),
+                                      "acked" if m.group(1) == "ack" else "rejected")
             return []
 
         now = self.clock()
         self._forget(now)
         out = []
         if msgno:
-            out.append(self.packet(src, f"ack{msgno}"))     # always ack, even a retry
             key = (src, msgno)
         else:
             key = (src, "text:" + text.upper())
-        if key in self.seen:
+        repeat = key in self.seen
+        row = self.history.received(src, text, msgno, "duplicate" if repeat else "request")
+        if msgno:
+            out.append(self.packet(src, f"ack{msgno}"))     # always ack, even a retry
+            self.history.sent_ack(src, msgno)
+        if repeat:
             return out                                       # already answered
         self.seen[key] = now
 
-        for reply in self.answer(src, text, now)[:MAX_REPLIES]:
-            out.append(self.send(src, reply))
+        result, replies = self.answer(src, text, now)
+        self.history.result(row, result)
+        for reply in replies[:MAX_REPLIES]:
+            out.append(self.send(src, reply, row))
         return out
 
-    def answer(self, src: str, text: str, now: float) -> list[str]:
+    def answer(self, src: str, text: str, now: float) -> tuple[str, list[str]]:
+        """(what was asked, for the history: a zone, help, haz, unknown, limited
+        or ignored) and the reply texts."""
         recent = [t for t in self.asked.get(src, []) if now - t < RATE_WINDOW]
         if len(recent) >= RATE_MAX:
             self.asked[src] = recent
             # Say why once, then stay quiet until the window clears (no loops with bots).
             if now - self.limited.get(src, -RATE_WINDOW) < RATE_WINDOW:
-                return []
+                return "limited", []
             self.limited[src] = now
             wait = int((recent[0] + RATE_WINDOW - now) // 60) + 1
-            return [f"Limit {RATE_MAX} requests per {RATE_WINDOW // 60} min. "
-                    f"Try again in {wait} min"]
+            return "limited", [f"Limit {RATE_MAX} requests per {RATE_WINDOW // 60} min. "
+                               f"Try again in {wait} min"]
         self.asked[src] = recent + [now]
 
         words = text.upper().split()
         if not words:
-            return []
+            return "ignored", []
         if words[0] in ("?", "HELP", "H", "INFO"):
-            return HELP
+            return "help", HELP
         if words[0] in ("HAZ", "HAZARDS", "ALERTS"):
-            return self.hazards_all()
+            return "haz", self.hazards_all()
         if words[0] in ZONE_FOR:
             n = int(words[1]) if len(words) > 1 and words[1].isdigit() else 1
-            return self.zone_reply(ZONE_FOR[words[0]], max(1, min(MAX_PERIODS, n)))
+            zone = ZONE_FOR[words[0]]
+            return zone, self.zone_reply(zone, max(1, min(MAX_PERIODS, n)))
         # Unknown command: point to HELP, but rarely, so two bots can't talk forever.
         if now - self.helped.get(src, -HELP_EVERY) < HELP_EVERY:
-            return []
+            return "unknown", []
         self.helped[src] = now
-        return [UNKNOWN]
+        return "unknown", [UNKNOWN]
 
     # -- answers --
 
@@ -274,12 +301,13 @@ class Bot:
     def packet(self, to: str, text: str) -> str:
         return f"{self.call}>{TOCALL},TCPIP*::{to.ljust(9)}:{text}"
 
-    def send(self, to: str, text: str) -> str:
+    def send(self, to: str, text: str, reply_to: int | None = None) -> str:
         """A reply with a message number, remembered until it's acked."""
         text, msgno = clean(text), str(self.next_id)
         self.next_id = self.next_id % 99999 + 1
         self.pending[msgno] = {"to": to, "text": text, "sends": 1,
                                "due": self.clock() + RETRY_GAPS[0]}
+        self.history.sent_reply(to, text, msgno, reply_to)
         return self.packet(to, f"{text}{{{msgno}")
 
     def due_retries(self) -> list[str]:
@@ -289,8 +317,10 @@ class Bot:
                 continue
             if p["sends"] >= len(RETRY_GAPS):
                 del self.pending[msgno]                 # never acked: give up
+                self.history.finished(p["to"], msgno, "expired")
                 continue
             p["sends"] += 1
+            self.history.resent(p["to"], msgno)
             p["due"] = now + RETRY_GAPS[p["sends"] - 1]
             out.append(self.packet(p["to"], f"{p['text']}{{{msgno}"))
         return out
@@ -395,11 +425,28 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     log(f"{VERSION} as {callsign}, server {args.server}. Ctrl-C to stop.")
+    history = open_history(os.environ.get("MARINEWX_DB", str(DEFAULT_DB)))
     try:
-        run(Bot(callsign), args.server, passcode)
+        run(Bot(callsign, history=history), args.server, passcode)
     except KeyboardInterrupt:
         log("Stopped.")
     return 0
+
+
+def open_history(path: str):
+    """The message store at path, or None if it's "off" or can't be opened.
+    History is a nice-to-have: without it the bot still answers."""
+    if path.lower() in ("", "off", "none"):
+        log("Message history off")
+        return None
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        store = MessageStore(path, warn=log)
+    except Exception as e:
+        log(f"Message history off: can't open {path} ({type(e).__name__}: {e})")
+        return None
+    log(f"Message history in {path}")
+    return store
 
 
 if __name__ == "__main__":

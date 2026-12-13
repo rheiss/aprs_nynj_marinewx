@@ -141,6 +141,7 @@ The cron jobs use the new code on their next run. If a `.service` file changed, 
 | Symptom | Look at |
 |---------|---------|
 | No bot replies | `journalctl -u marinewx-bot -n 50` |
+| Did a station get its reply? | `sqlite3 ~/aprs_nynj_marinewx/data/marinewx.db "SELECT ts, station, text, status FROM messages WHERE kind = 'reply' ORDER BY id DESC LIMIT 20"` (as marinewx; `apt install sqlite3` if it's missing) |
 | Bulletins missing | `~/logs/bulletins.log`, then `journalctl -u cloudflared-kiss -n 50` |
 | `Connection refused` to 127.0.0.1:8001 | `systemctl status cloudflared-kiss` |
 | Tunnel up, but bulletins still fail | Is the home `cloudflared` running, is the iGate on Wi-Fi, and is its IP still the reserved one? |
