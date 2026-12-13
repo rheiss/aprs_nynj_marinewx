@@ -1,0 +1,25 @@
+# /etc/systemd/system/marinewx-dashboard.service
+#
+# The bot's web dashboard. Reads the bot's history database read-only and serves
+# one page on 127.0.0.1:8080, so it is NOT reachable from the internet. View it
+# from your own computer through SSH:
+#   ssh -L 8080:localhost:8080 root@YOUR-LINODE     then open http://localhost:8080
+
+[Unit]
+Description=APRS marine forecast bot dashboard (aprs_nynj_marinewx)
+After=network-online.target marinewx-bot.service
+Wants=network-online.target
+
+[Service]
+User=marinewx
+WorkingDirectory=/home/marinewx/aprs_nynj_marinewx
+EnvironmentFile=/home/marinewx/aprs_nynj_marinewx/.env
+ExecStart=/usr/bin/python3 aprs_marinewx_dashboard.py
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

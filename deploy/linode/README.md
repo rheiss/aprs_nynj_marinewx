@@ -5,6 +5,7 @@ This runs everything except the iGate on a Linux server:
 | What | How | Needs the tunnel? |
 |------|-----|-------------------|
 | APRS bot | systemd service, always on | no |
+| Bot dashboard | systemd service on 127.0.0.1:8080, viewed through SSH | no |
 | Discord post | cron, 6:15 AM and 4:30 PM | no |
 | APRS bulletins (RF and APRS-IS) | cron, 6:20 AM and 4:20 PM | **yes**: the iGate is on your home network |
 
@@ -115,6 +116,26 @@ journalctl -u marinewx-bot -f        # wait for "logresp YOURCALL-12 verified"
 
 Then send `HELP` to `YOURCALL-12` from your phone's APRS app. Run the bot in only one place: two copies logged in with the same callsign keep pushing each other off APRS-IS.
 
+## 4b. The dashboard
+
+A web page showing what the bot has been doing, read from its history database. It listens on `127.0.0.1:8080` only, so it is not reachable from the internet and has no login.
+
+```bash
+# as root
+cp /home/marinewx/aprs_nynj_marinewx/deploy/linode/marinewx-dashboard.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now marinewx-dashboard
+systemctl status marinewx-dashboard   # should be "active (running)"
+```
+
+To view it, on your own computer:
+
+```bash
+ssh -L 8080:localhost:8080 root@YOUR-LINODE
+```
+
+Leave that session open and go to http://localhost:8080. If port 8080 is taken (on the server or on your computer), set `MARINEWX_DASH_PORT` in `.env` and change both 8080s in the `ssh` command. Times are shown in New York time; set `MARINEWX_TZ` to change that.
+
 ## 5. The schedule
 
 ```bash
@@ -131,7 +152,7 @@ Logs are in `~/logs/discord.log` and `~/logs/bulletins.log`. Each Discord run ad
 
 ```bash
 su - marinewx -c 'cd aprs_nynj_marinewx && git pull && python3 -m unittest'
-systemctl restart marinewx-bot
+systemctl restart marinewx-bot marinewx-dashboard
 ```
 
 The cron jobs use the new code on their next run. If a `.service` file changed, copy it to `/etc/systemd/system/` again and run `systemctl daemon-reload` before restarting.
@@ -141,6 +162,7 @@ The cron jobs use the new code on their next run. If a `.service` file changed, 
 | Symptom | Look at |
 |---------|---------|
 | No bot replies | `journalctl -u marinewx-bot -n 50` |
+| Dashboard won't load | Is the `ssh -L` session still open? Then `journalctl -u marinewx-dashboard -n 50` |
 | Did a station get its reply? | `sqlite3 ~/aprs_nynj_marinewx/data/marinewx.db "SELECT ts, station, text, status FROM messages WHERE kind = 'reply' ORDER BY id DESC LIMIT 20"` (as marinewx; `apt install sqlite3` if it's missing) |
 | Bulletins missing | `~/logs/bulletins.log`, then `journalctl -u cloudflared-kiss -n 50` |
 | `Connection refused` to 127.0.0.1:8001 | `systemctl status cloudflared-kiss` |

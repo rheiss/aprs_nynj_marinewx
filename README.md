@@ -37,11 +37,13 @@ Hazards come from the NWS alerts service (`api.weather.gov`), not from the forec
 | `aprs_marinewx_discord_lambda.py` | AWS Lambda version. It posts the same forecasts to Discord, reusing the code in `aprs_marinewx_discord.py`. |
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
 | `aprs_marinewx_bot.py` | APRS message bot: send it a zone name and it replies with the forecast. |
+| `aprs_marinewx_dashboard.py` | Web page showing the bot's history: requests, delivery, stations and the bot's health. |
 | `aprs_marinewx_db.py` | The bot's message history in SQLite: every message in and out, and whether each reply was acked. |
 | `fake_discord.py` | A pretend Discord webhook server on your own computer: shows each post as Discord would, checks Discord's size limits, and can fake failures. |
 | `fake_aprsis.py` | A pretend APRS-IS server on your own computer, for testing the bot without the real network. |
 | `test_aprs_marinewx_discord.py` | Tests for the Discord embeds, hazards and beach alerts. |
 | `test_aprs_marinewx_bot.py` | Tests for the bot's message handling. |
+| `test_aprs_marinewx_dashboard.py` | Tests for the dashboard's numbers and page. |
 | `test_aprs_marinewx_lora.py` | Tests for the RF bulletin text: real NWS wording, hazard times, length limits. Run `python3 -m unittest -v`. |
 | `samples/` | Real NWS forecast files and an alerts response (`alerts.json`), saved for testing without the network. |
 
@@ -177,6 +179,16 @@ sqlite3 data/marinewx.db "SELECT ts, station, text FROM messages WHERE status = 
 sqlite3 data/marinewx.db "SELECT result, count(*) FROM messages WHERE kind = 'request' GROUP BY result"
 sqlite3 data/marinewx.db "SELECT ts, kind, detail FROM events ORDER BY id DESC LIMIT 20"     # starts, logins, drops
 ```
+
+#### Dashboard
+
+`aprs_marinewx_dashboard.py` shows the history as a web page: requests and how many replies were delivered, what people asked for, requests by hour, recent conversations (filter by station, or show only replies that were never acked), stations, and the bot's health. Pick today, 7 days or 30 days; the page reloads every minute.
+
+```bash
+python3 aprs_marinewx_dashboard.py              # http://127.0.0.1:8080
+```
+
+It opens the database read-only and listens on 127.0.0.1 only. It has no login, so don't put it on a public address. On a server, reach it with `ssh -L 8080:localhost:8080 yourserver`. Settings: `--db` or `MARINEWX_DB`, `--port` or `MARINEWX_DASH_PORT`, `MARINEWX_TZ` (default `America/New_York`).
 
 To see a reply without connecting to anything:
 
