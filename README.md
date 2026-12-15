@@ -199,9 +199,9 @@ It opens the database read-only and listens on 127.0.0.1 only. It has no login, 
 
 #### LoRa iGate RF dashboard
 
-`aprs_marinewx_rf_dashboard.py` reads CA2RXU iGate syslog entries from `/var/log/lora-igate.log` and serves a separate dashboard on `127.0.0.1:8081`. It records only `RX` entries in its own SQLite database, `data/rf_stats.db`; TX and APRS-IS TX lines are ignored. It resumes from the saved file offset and handles truncation and the usual rename/create rotation when the rotated file is still available as `.1`. The page shows packet and station counts, RSSI/SNR/frequency offset, the reported range, a local SVG map, hourly activity, and recent receptions. It reads no outside map tiles and needs no JavaScript.
+`aprs_marinewx_rf_dashboard.py` reads CA2RXU iGate syslog entries from `/var/log/lora-igate.log` and serves a separate dashboard on `127.0.0.1:8081`. The iGate sends its log to the server over syslog, and the server's rsyslog writes it to that file (setup in `deploy/linode/README.md`). The dashboard records only `RX` entries, in its own SQLite database, `data/rf_stats.db`, and keeps them for 365 days; TX and APRS-IS TX lines are ignored. It resumes from the saved file offset and handles truncation and the usual rename/create rotation when the rotated file is still available as `.1`. The page shows packet and station counts, RSSI/SNR/frequency offset, the reported range, a local SVG map, hourly activity, and recent receptions. It reads no outside map tiles and needs no JavaScript.
 
-The collector stores approximate 6-character Maidenhead grid squares, not exact coordinates or raw packet text. The sample log's negative longitude with an `E` suffix is interpreted using the explicit negative sign. If the iGate service runs under a different account, make sure that account can read the log; the systemd unit runs as `marinewx`.
+The collector stores approximate 6-character Maidenhead grid squares, not exact coordinates or raw packet text. The firmware writes western longitudes with a minus sign and an `E` (`-74.20000E`); the minus sign wins. The systemd unit runs as `marinewx`, so that account must be able to read the log.
 
 ```bash
 python3 aprs_marinewx_rf_dashboard.py

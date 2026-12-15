@@ -141,7 +141,46 @@ For the map, put the bot's grid square in `.env`, e.g. `MARINEWX_BOT_GRID=FN20vr
 
 ## 4c. The iGate RF dashboard
 
-The RF dashboard reads received-packet entries from `/var/log/lora-igate.log`, keeps its own history in `data/rf_stats.db`, and listens on `127.0.0.1:8081`. The service runs as `marinewx`, so the log must be readable by that account. The sample file mode `-rw-r--r--` allows this.
+The iGate sends its log to the Linode over syslog, and the server's rsyslog writes those lines to `/var/log/lora-igate.log`. The RF dashboard reads that file, keeps received packets in its own database, `data/rf_stats.db`, for 365 days, and listens on `127.0.0.1:8081`.
+
+### Getting the iGate's log onto the Linode
+
+This is already running. These are the pieces to check, or to set up again on a new server:
+
+- **On the iGate** (CA2RXU web page, Syslog section): turn syslog on, with the Linode's address as the server and port 514.
+- **On the Linode**, rsyslog takes UDP 514 and writes the iGate's lines to their own file. For example, in `/etc/rsyslog.d/30-lora-igate.conf`:
+
+  ```
+  module(load="imudp")
+  input(type="imudp" port="514")
+  if $rawmsg contains "CA2RXU_LoRa_iGate" then {
+      action(type="omfile" file="/var/log/lora-igate.log"
+             template="RSYSLOG_FileFormat" fileCreateMode="0644")
+      stop
+  }
+  ```
+
+  Then run `systemctl restart rsyslog`. The dashboard needs `RSYSLOG_FileFormat`, because each line has to start with a full timestamp like `2026-12-13T15:58:52.227362-05:00`. It also needs `0644` (or the `marinewx` account in the file's group), because the service runs as `marinewx`.
+- **Firewall:** syslog over UDP has no login and no encryption, so anyone who can reach port 514 can add lines to the log, and fake packets would show up on the dashboard. If you can, open 514 to your home address only, e.g. `ufw allow from YOUR-HOME-IP to any port 514 proto udp`. If your home address changes, update the rule.
+- **Rotation:** without a rule the file grows forever. The dashboard follows a rotation as long as the previous file is left as `lora-igate.log.1`, uncompressed, so use `delaycompress`. In `/etc/logrotate.d/lora-igate`:
+
+  ```
+  /var/log/lora-igate.log {
+      weekly
+      rotate 4
+      compress
+      delaycompress
+      missingok
+      notifempty
+      postrotate
+          /usr/lib/rsyslog/rsyslog-rotate
+      endscript
+  }
+  ```
+
+To check that lines are arriving: `tail -f /var/log/lora-igate.log`, and look for `RX / ...` lines.
+
+### The service
 
 ```bash
 # as root
@@ -157,7 +196,7 @@ View it from your computer:
 ssh -L 8081:localhost:8081 root@YOUR-LINODE
 ```
 
-Then open http://localhost:8081. The dashboard reads only `RX` records, discards exact coordinates after converting them to a six-character Maidenhead grid square, and does not store raw packet contents. Settings: `MARINEWX_RF_LOG` (default `/var/log/lora-igate.log`), `MARINEWX_RF_DB` (default `data/rf_stats.db`), `MARINEWX_RF_DASH_PORT` (default `8081`), and `MARINEWX_TZ`. Keep it local-only; it has no login. Check `journalctl -u marinewx-rf-dashboard -n 50` if the collector reports a log read error.
+Then open http://localhost:8081. The dashboard reads only `RX` records, turns positions into six-character grid squares before saving them, and doesn't keep raw packet contents. Packets older than 365 days are deleted once an hour. The Collector status panel shows when the log was last read; if that goes stale, the page says so. Settings: `MARINEWX_RF_LOG` (default `/var/log/lora-igate.log`), `MARINEWX_RF_DB` (default `data/rf_stats.db`), `MARINEWX_RF_DASH_PORT` (default `8081`), and `MARINEWX_TZ`. It has no login, so keep it on localhost.
 
 ## 5. The schedule
 
@@ -186,7 +225,7 @@ If the RF dashboard is installed, also run `systemctl restart marinewx-rf-dashbo
 |---------|---------|
 | No bot replies | `journalctl -u marinewx-bot -n 50` |
 | Dashboard won't load | Is the `ssh -L` session still open? Then `journalctl -u marinewx-dashboard -n 50` |
-| RF dashboard has no packets | Check `journalctl -u marinewx-rf-dashboard -n 50` and verify `marinewx` can read `/var/log/lora-igate.log` |
+| RF dashboard has no packets | `tail /var/log/lora-igate.log`: are lines arriving? If not, check the iGate's syslog setting, `systemctl status rsyslog` and the firewall. If they are, check that `marinewx` can read the file, then `journalctl -u marinewx-rf-dashboard -n 50` |
 | Did a station get its reply? | `sqlite3 ~/aprs_nynj_marinewx/data/marinewx.db "SELECT ts, station, text, status FROM messages WHERE kind = 'reply' ORDER BY id DESC LIMIT 20"` (as marinewx; `apt install sqlite3` if it's missing) |
 | Bulletins missing | `~/logs/bulletins.log`, then `journalctl -u cloudflared-kiss -n 50` |
 | `Connection refused` to 127.0.0.1:8001 | `systemctl status cloudflared-kiss` |

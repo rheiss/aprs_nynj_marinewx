@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import sys
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from aprs_marinewx_grid import to_grid
@@ -37,6 +38,9 @@ CREATE TABLE IF NOT EXISTS ingest_state (
 );
 INSERT OR IGNORE INTO ingest_state (id) VALUES (1);
 """
+
+KEEP_DAYS = 365          # packets older than this are deleted
+PRUNE_EVERY = 3600       # seconds between deletions of old packets
 
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
 STATION = re.compile(r"^[A-Z0-9]{1,6}(?:-[0-9]{1,2})?$")
@@ -202,6 +206,15 @@ class RFStore:
             content = source.read()
         return content, content.rfind(b"\n") + 1
 
+    def prune(self, keep_days: int = KEEP_DAYS, now=None) -> int:
+        """Delete packets older than keep_days; returns how many were deleted."""
+        now = now or datetime.now(timezone.utc)
+        cutoff = (now - timedelta(days=keep_days)).astimezone(timezone.utc)
+        with self.db:
+            cur = self.db.execute("DELETE FROM packets WHERE ts < ?",
+                                  (cutoff.isoformat(timespec="microseconds"),))
+        return cur.rowcount
+
     def set_error(self, message: str, now=utc_now) -> None:
         with self.db:
             self.db.execute("UPDATE ingest_state SET last_error = ?, updated_ts = ? WHERE id = 1",
@@ -211,26 +224,33 @@ class RFStore:
         self.db.close()
 
 
-def ingest_forever(db_path: str, log_path: str, interval: float = 5) -> None:
-    """Background log collector; reports changed errors to stderr, never packet contents."""
-    import time
-
-    store = RFStore(db_path)
-    last_error = None
-    try:
-        while True:
-            try:
-                store.ingest_file(log_path)
-                if last_error:
-                    print(f"RF log ingestion recovered: {log_path}", file=sys.stderr, flush=True)
-                    last_error = None
-            except (OSError, sqlite3.Error) as exc:
-                message = f"{type(exc).__name__}: {exc}"
-                store.set_error(message)
-                if message != last_error:
-                    print(f"RF log ingestion failed for {log_path}: {message}",
-                          file=sys.stderr, flush=True)
-                    last_error = message
-            time.sleep(interval)
-    finally:
-        store.close()
+def ingest_forever(db_path: str, log_path: str, interval: float = 5,
+                   keep_days: int = KEEP_DAYS) -> None:
+    """Background log collector. It never stops on an error: it reports each new error
+    to stderr (never packet contents), records it for the page if it can, and tries
+    again on the next scan. The page shows the last scan time, so a stuck collector
+    is visible there."""
+    store, last_error, last_prune = None, None, None
+    while True:
+        try:
+            if store is None:
+                store = RFStore(db_path)
+            store.ingest_file(log_path)
+            if last_prune is None or time.monotonic() - last_prune >= PRUNE_EVERY:
+                store.prune(keep_days)
+                last_prune = time.monotonic()
+            if last_error:
+                print(f"RF log ingestion recovered: {log_path}", file=sys.stderr, flush=True)
+                last_error = None
+        except Exception as exc:     # keep collecting whatever goes wrong
+            message = f"{type(exc).__name__}: {exc}"
+            if store is not None:
+                try:
+                    store.set_error(message)
+                except sqlite3.Error:
+                    pass
+            if message != last_error:
+                print(f"RF log ingestion failed for {log_path}: {message}",
+                      file=sys.stderr, flush=True)
+                last_error = message
+        time.sleep(interval)

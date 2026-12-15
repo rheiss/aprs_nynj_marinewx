@@ -688,7 +688,8 @@ figcaption i{display:inline-block;width:18px;height:12px;border-radius:2px}.k-bo
 
 
 def make_handler(db_path: str, tz: ZoneInfo, hazards: Hazards, bot_grid: str | None = None,
-                 shapes: dict | None = None):
+                 shapes: dict | None = None, now=None):
+    """now: optional clock (returns an aware datetime), so tests can pin the time."""
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             url = urlparse(self.path)
@@ -724,7 +725,7 @@ def make_handler(db_path: str, tz: ZoneInfo, hazards: Hazards, bot_grid: str | N
             db = open_db(db_path)
             try:
                 d = load(db, range_key=range_key, station=station, never_acked=never, tz=tz,
-                         bot_grid=bot_grid)
+                         bot_grid=bot_grid, now=now() if now else None)
             finally:
                 db.close()
             size = sum(p.stat().st_size for p in Path(db_path).parent.glob(Path(db_path).name + "*"))

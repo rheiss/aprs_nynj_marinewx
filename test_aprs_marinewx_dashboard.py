@@ -262,7 +262,9 @@ class Page(unittest.TestCase):
             store.event("login", "T2FINLAND")
             store.received("N0TEST-7", "SANDY", "1", "request")
             store.close()
-            handler = make_handler(path, TZ, Hazards(fetch=lambda: ALERTS), "FN20vr", load_shapes())
+            # Pin the clock to the sample's time: on the real clock its Gale Watch has expired.
+            handler = make_handler(path, TZ, Hazards(fetch=lambda: ALERTS), "FN20vr", load_shapes(),
+                                   now=lambda: datetime.fromisoformat(ALERTS["updated"]))
             server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{server.server_address[1]}"

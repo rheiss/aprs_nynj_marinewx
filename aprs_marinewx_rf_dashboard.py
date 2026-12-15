@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 from aprs_marinewx_grid import grid_box
-from aprs_marinewx_rf_db import ingest_forever
+from aprs_marinewx_rf_db import KEEP_DAYS, ingest_forever
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DB = ROOT / "data" / "rf_stats.db"
@@ -31,6 +31,7 @@ RANGES = {"today": "Today", "7d": "7 days", "30d": "30 days"}
 RECENT_LIMIT = 50
 MAP_SHAPES = ROOT / "map_shapes.json"
 MAP_W = 620
+STALE_AFTER = timedelta(minutes=5)   # the collector scans every few seconds
 
 
 def e(value) -> str:
@@ -203,14 +204,20 @@ def render(d: dict, ingest: dict | None, db_path: str, db_bytes: int | None,
         f'<td class="right">{metric(p["reported_distance_km"], " km")}</td></tr>'
         for p in d["packets"]) or '<tr><td colspan="9" class="empty">No received packets in this period.</td></tr>'
     svg, outside = render_map(d, shapes)
-    if ingest is None:
+    updated = ingest.get("updated_ts") if ingest else None
+    if not updated:
         ingest_text = "Waiting for first log scan"
         ingest_style = "muted"
+    elif d["now"] - parse_ts(updated) > STALE_AFTER:
+        ingest_text = (f"No log scan since {e(local(updated, d))}: the collector has stopped. "
+                       "Check journalctl -u marinewx-rf-dashboard")
+        ingest_style = "warn"
     elif ingest["last_error"]:
         ingest_text = f'Log read error: {e(ingest["last_error"])}'
         ingest_style = "warn"
     else:
-        ingest_text = f'{ingest["parsed"]} records ingested · {ingest["parse_errors"]} malformed RX lines'
+        ingest_text = (f'{ingest["parsed"]} records ingested · {ingest["parse_errors"]} '
+                       f'malformed RX lines · last scan {e(local(updated, d))}')
         ingest_style = "good"
     size = "–" if db_bytes is None else (
         f"{db_bytes / 1024:.0f} KB" if db_bytes < 2**20 else f"{db_bytes / 2**20:.1f} MB")
@@ -255,6 +262,7 @@ placeholder="Any · * and ? ok"><button type="submit">Filter</button></form></di
 <dt>Log ingestion</dt><dd class="{ingest_style}">{ingest_text}</dd>
 <dt>Log file</dt><dd class="mono">{e(log_path)}</dd>
 <dt>Database</dt><dd class="mono">{e(db_path)} · {size}</dd>
+<dt>History kept</dt><dd>{KEEP_DAYS} days</dd>
 </dl></section>
 <p class="muted foot">Times shown in {e(d["tz"].key)}. Updated {d["now"].astimezone(d["tz"]):%H:%M:%S};
 page reloads every minute.</p>
