@@ -6,6 +6,7 @@ This runs everything except the iGate on a Linux server:
 |------|-----|-------------------|
 | APRS bot | systemd service, always on | no |
 | Bot dashboard | systemd service on 127.0.0.1:8080, viewed through SSH | no |
+| iGate RF dashboard | systemd service on 127.0.0.1:8081, reads `/var/log/lora-igate.log` | no |
 | Discord post | cron, 6:15 AM and 4:30 PM | no |
 | APRS bulletins (RF and APRS-IS) | cron, 6:20 AM and 4:20 PM | **yes**: the iGate is on your home network |
 
@@ -138,6 +139,26 @@ Leave that session open and go to http://localhost:8080.
 
 For the map, put the bot's grid square in `.env`, e.g. `MARINEWX_BOT_GRID=FN20vr` for a server in Newark, then `systemctl restart marinewx-dashboard`. Without it the map still shows stations, just without the bot and distances. If port 8080 is taken (on the server or on your computer), set `MARINEWX_DASH_PORT` in `.env` and change both 8080s in the `ssh` command. Times are shown in New York time; set `MARINEWX_TZ` to change that.
 
+## 4c. The iGate RF dashboard
+
+The RF dashboard reads received-packet entries from `/var/log/lora-igate.log`, keeps its own history in `data/rf_stats.db`, and listens on `127.0.0.1:8081`. The service runs as `marinewx`, so the log must be readable by that account. The sample file mode `-rw-r--r--` allows this.
+
+```bash
+# as root
+cp /home/marinewx/aprs_nynj_marinewx/deploy/linode/marinewx-rf-dashboard.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now marinewx-rf-dashboard
+systemctl status marinewx-rf-dashboard
+```
+
+View it from your computer:
+
+```bash
+ssh -L 8081:localhost:8081 root@YOUR-LINODE
+```
+
+Then open http://localhost:8081. The dashboard reads only `RX` records, discards exact coordinates after converting them to a six-character Maidenhead grid square, and does not store raw packet contents. Settings: `MARINEWX_RF_LOG` (default `/var/log/lora-igate.log`), `MARINEWX_RF_DB` (default `data/rf_stats.db`), `MARINEWX_RF_DASH_PORT` (default `8081`), and `MARINEWX_TZ`. Keep it local-only; it has no login. Check `journalctl -u marinewx-rf-dashboard -n 50` if the collector reports a log read error.
+
 ## 5. The schedule
 
 ```bash
@@ -157,7 +178,7 @@ su - marinewx -c 'cd aprs_nynj_marinewx && git pull && python3 -m unittest'
 systemctl restart marinewx-bot marinewx-dashboard
 ```
 
-The cron jobs use the new code on their next run. If a `.service` file changed, copy it to `/etc/systemd/system/` again and run `systemctl daemon-reload` before restarting.
+If the RF dashboard is installed, also run `systemctl restart marinewx-rf-dashboard`. The cron jobs use the new code on their next run. If a `.service` file changed, copy it to `/etc/systemd/system/` again and run `systemctl daemon-reload` before restarting.
 
 ## If something stops working
 
@@ -165,6 +186,7 @@ The cron jobs use the new code on their next run. If a `.service` file changed, 
 |---------|---------|
 | No bot replies | `journalctl -u marinewx-bot -n 50` |
 | Dashboard won't load | Is the `ssh -L` session still open? Then `journalctl -u marinewx-dashboard -n 50` |
+| RF dashboard has no packets | Check `journalctl -u marinewx-rf-dashboard -n 50` and verify `marinewx` can read `/var/log/lora-igate.log` |
 | Did a station get its reply? | `sqlite3 ~/aprs_nynj_marinewx/data/marinewx.db "SELECT ts, station, text, status FROM messages WHERE kind = 'reply' ORDER BY id DESC LIMIT 20"` (as marinewx; `apt install sqlite3` if it's missing) |
 | Bulletins missing | `~/logs/bulletins.log`, then `journalctl -u cloudflared-kiss -n 50` |
 | `Connection refused` to 127.0.0.1:8001 | `systemctl status cloudflared-kiss` |

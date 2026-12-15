@@ -38,6 +38,8 @@ Hazards come from the NWS alerts service (`api.weather.gov`), not from the forec
 | `aprs_marinewx_lora.py` | Sends a short APRS bulletin per zone over RF through a LoRa APRS device (or any TNC) that speaks KISS over TCP or USB serial. |
 | `aprs_marinewx_bot.py` | APRS message bot: send it a zone name and it replies with the forecast. |
 | `aprs_marinewx_dashboard.py` | Web page showing the bot's history: requests, delivery, stations and the bot's health. |
+| `aprs_marinewx_rf_dashboard.py` | Local web dashboard for received RF packets and LoRa iGate signal statistics. |
+| `aprs_marinewx_rf_db.py` | Separate SQLite database and resumable syslog collector for the RF dashboard. |
 | `aprs_marinewx_grid.py` | Maidenhead grid squares and distances, for the bot's position handling and the dashboard map. |
 | `map_shapes.json` | Coastline and NWS marine zone outlines for the dashboard map (built by `tools/make_map_shapes.py`). |
 | `aprs_marinewx_db.py` | The bot's message history in SQLite: every message in and out, and whether each reply was acked. |
@@ -46,6 +48,7 @@ Hazards come from the NWS alerts service (`api.weather.gov`), not from the forec
 | `test_aprs_marinewx_discord.py` | Tests for the Discord embeds, hazards and beach alerts. |
 | `test_aprs_marinewx_bot.py` | Tests for the bot's message handling. |
 | `test_aprs_marinewx_dashboard.py` | Tests for the dashboard's numbers and page. |
+| `test_aprs_marinewx_rf_dashboard.py` | Tests for RF syslog parsing, storage and dashboard rendering. |
 | `test_aprs_marinewx_lora.py` | Tests for the RF bulletin text: real NWS wording, hazard times, length limits. Run `python3 -m unittest -v`. |
 | `samples/` | Real NWS forecast files and an alerts response (`alerts.json`), saved for testing without the network. |
 
@@ -193,6 +196,18 @@ python3 aprs_marinewx_dashboard.py              # http://127.0.0.1:8080
 ```
 
 It opens the database read-only and listens on 127.0.0.1 only. It has no login, so don't put it on a public address. On a server, reach it with `ssh -L 8080:localhost:8080 yourserver`. Settings: `--db` or `MARINEWX_DB`, `--port` or `MARINEWX_DASH_PORT`, `MARINEWX_TZ` (default `America/New_York`), and `MARINEWX_BOT_GRID`, the bot's location as a grid square (e.g. `FN20vr` for Newark NJ), which puts the bot on the map and turns on distances. The map outlines come from `map_shapes.json` in the repo, so the dashboard fetches nothing for them; rebuild that file with `python3 tools/make_map_shapes.py` only if the zones change.
+
+#### LoRa iGate RF dashboard
+
+`aprs_marinewx_rf_dashboard.py` reads CA2RXU iGate syslog entries from `/var/log/lora-igate.log` and serves a separate dashboard on `127.0.0.1:8081`. It records only `RX` entries in its own SQLite database, `data/rf_stats.db`; TX and APRS-IS TX lines are ignored. It resumes from the saved file offset and handles truncation and the usual rename/create rotation when the rotated file is still available as `.1`. The page shows packet and station counts, RSSI/SNR/frequency offset, the reported range, a local SVG map, hourly activity, and recent receptions. It reads no outside map tiles and needs no JavaScript.
+
+The collector stores approximate 6-character Maidenhead grid squares, not exact coordinates or raw packet text. The sample log's negative longitude with an `E` suffix is interpreted using the explicit negative sign. If the iGate service runs under a different account, make sure that account can read the log; the systemd unit runs as `marinewx`.
+
+```bash
+python3 aprs_marinewx_rf_dashboard.py
+```
+
+Use `--log` or `MARINEWX_RF_LOG` to change the syslog file, `--db` or `MARINEWX_RF_DB` to change the separate database, and `--port` or `MARINEWX_RF_DASH_PORT` to change port 8081. `MARINEWX_TZ` also controls the displayed time zone. The dashboard has no login; keep it bound to localhost and use `ssh -L 8081:localhost:8081 yourserver` to view it remotely.
 
 To see a reply without connecting to anything:
 

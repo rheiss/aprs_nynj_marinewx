@@ -1,0 +1,24 @@
+# /etc/systemd/system/marinewx-rf-dashboard.service
+#
+# The LoRa iGate RF dashboard. Reads /var/log/lora-igate.log and serves a local-only
+# page on 127.0.0.1:8081. View it through SSH:
+#   ssh -L 8081:localhost:8081 root@YOUR-LINODE
+
+[Unit]
+Description=LoRa iGate RF dashboard (aprs_nynj_marinewx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=marinewx
+WorkingDirectory=/home/marinewx/aprs_nynj_marinewx
+EnvironmentFile=/home/marinewx/aprs_nynj_marinewx/.env
+ExecStart=/usr/bin/python3 aprs_marinewx_rf_dashboard.py
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
