@@ -39,6 +39,7 @@ Hazards come from the NWS alerts service (`api.weather.gov`), not from the forec
 | `aprs_marinewx_bot.py` | APRS message bot: send it a zone name and it replies with the forecast. |
 | `aprs_marinewx_dashboard.py` | Web page showing the bot's history: requests, delivery, stations and the bot's health. |
 | `aprs_marinewx_rf_dashboard.py` | Local web dashboard for received RF packets and LoRa iGate signal statistics. |
+| `aprs_marinewx_rf_satdashboard.py` | The same RF dashboard with a satellite map (Esri or USGS imagery, chosen on the page). Uses JavaScript; reads the RF database, doesn't collect. |
 | `aprs_marinewx_rf_db.py` | Separate SQLite database and resumable syslog collector for the RF dashboard. |
 | `aprs_marinewx_grid.py` | Maidenhead grid squares and distances, for the bot's position handling and the dashboard map. |
 | `map_shapes.json` | Coastline and NWS marine zone outlines for the dashboard map (built by `tools/make_map_shapes.py`). |
@@ -208,6 +209,20 @@ python3 aprs_marinewx_rf_dashboard.py
 ```
 
 Use `--log` or `MARINEWX_RF_LOG` to change the syslog file, `--db` or `MARINEWX_RF_DB` to change the separate database, and `--port` or `MARINEWX_RF_DASH_PORT` to change port 8081. `MARINEWX_TZ` also controls the displayed time zone. The dashboard has no login; keep it bound to localhost and use `ssh -L 8081:localhost:8081 yourserver` to view it remotely.
+
+#### RF dashboard with a satellite map
+
+`aprs_marinewx_rf_satdashboard.py` is the same page on `127.0.0.1:8082`, but its map shows satellite imagery, with a switch at the top right between **Esri World Imagery** (sharper) and **USGS The National Map** (public domain, US only), plus a "Place names" layer. Grid squares are drawn as boxes colored by packet count; hover over one to see its callsigns. The NWS marine zones are drawn as dashed outlines. The page remembers the chosen imagery and view across its one-minute reloads.
+
+Unlike the other dashboards, this one uses JavaScript ([Leaflet](https://leafletjs.com) 1.9.4, served from `static/leaflet/`) and the visitor's browser loads the map pictures from Esri or USGS; no key or account is needed. Its Content-Security-Policy allows scripts from this server only and images from those two hosts only. The page itself still holds only grid squares.
+
+It only reads `data/rf_stats.db`; the collector runs in `aprs_marinewx_rf_dashboard.py`, so keep that running too.
+
+```bash
+python3 aprs_marinewx_rf_satdashboard.py
+```
+
+Settings: `--db` or `MARINEWX_RF_DB`, `--port` or `MARINEWX_RF_SAT_PORT` (default 8082), `MARINEWX_TZ`, and `MARINEWX_RF_IGATE_GRID`, the iGate's grid square, which puts the iGate on the map. No login: keep it on localhost and use `ssh -L 8082:localhost:8082 yourserver`.
 
 To see a reply without connecting to anything:
 

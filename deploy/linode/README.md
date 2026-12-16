@@ -7,6 +7,7 @@ This runs everything except the iGate on a Linux server:
 | APRS bot | systemd service, always on | no |
 | Bot dashboard | systemd service on 127.0.0.1:8080, viewed through SSH | no |
 | iGate RF dashboard | systemd service on 127.0.0.1:8081, reads `/var/log/lora-igate.log` | no |
+| iGate RF dashboard, satellite map | systemd service on 127.0.0.1:8082, reads the RF dashboard's database | no |
 | Discord post | cron, 6:15 AM and 4:30 PM | no |
 | APRS bulletins (RF and APRS-IS) | cron, 6:20 AM and 4:20 PM | **yes**: the iGate is on your home network |
 
@@ -198,6 +199,19 @@ ssh -L 8081:localhost:8081 root@YOUR-LINODE
 
 Then open http://localhost:8081. The dashboard reads only `RX` records, turns positions into six-character grid squares before saving them, and doesn't keep raw packet contents. Packets older than 365 days are deleted once an hour. The Collector status panel shows when the log was last read; if that goes stale, the page says so. Settings: `MARINEWX_RF_LOG` (default `/var/log/lora-igate.log`), `MARINEWX_RF_DB` (default `data/rf_stats.db`), `MARINEWX_RF_DASH_PORT` (default `8081`), and `MARINEWX_TZ`. It has no login, so keep it on localhost.
 
+## 4d. The RF dashboard with a satellite map (optional)
+
+The same RF page with Esri or USGS satellite imagery for the map. It reads the database the RF dashboard (4c) fills, so that one has to keep running.
+
+```bash
+# as root
+cp /home/marinewx/aprs_nynj_marinewx/deploy/linode/marinewx-rf-satdashboard.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now marinewx-rf-satdashboard
+```
+
+View it with `ssh -L 8082:localhost:8082 root@YOUR-LINODE` and open http://localhost:8082. To put the iGate on the map, add its grid square to `.env`, e.g. `MARINEWX_RF_IGATE_GRID=FN20vr`, and restart the service. Your browser loads the map pictures from Esri and USGS, so the computer you view it on needs internet access; the server doesn't fetch anything.
+
 ## 5. The schedule
 
 ```bash
@@ -217,7 +231,7 @@ su - marinewx -c 'cd aprs_nynj_marinewx && git pull && python3 -m unittest'
 systemctl restart marinewx-bot marinewx-dashboard
 ```
 
-If the RF dashboard is installed, also run `systemctl restart marinewx-rf-dashboard`. The cron jobs use the new code on their next run. If a `.service` file changed, copy it to `/etc/systemd/system/` again and run `systemctl daemon-reload` before restarting.
+If the RF dashboards are installed, also run `systemctl restart marinewx-rf-dashboard marinewx-rf-satdashboard`. The cron jobs use the new code on their next run. If a `.service` file changed, copy it to `/etc/systemd/system/` again and run `systemctl daemon-reload` before restarting.
 
 ## If something stops working
 

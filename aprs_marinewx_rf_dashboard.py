@@ -92,11 +92,16 @@ def load(db: sqlite3.Connection, *, range_key: str = "today", station: str = "",
                  if r["reported_distance_km"] is not None]
     hours = Counter(parse_ts(r["ts"]).astimezone(tz).hour for r in rows)
     by_grid = Counter(r["grid"] for r in rows if r["grid"])
+    grid_stations: dict[str, Counter] = {}
+    for r in rows:
+        if r["grid"]:
+            grid_stations.setdefault(r["grid"], Counter())[r["station"]] += 1
     return {
         "range": range_key, "station": station, "now": now, "tz": tz,
         "packets": rows[:RECENT_LIMIT],
         "stations": [dict(row) for row in stations],
         "grid_counts": by_grid,
+        "grid_stations": grid_stations,
         "hours": hours,
         "kpi": {
             "packets": len(rows),
@@ -173,7 +178,11 @@ def link(d: dict, **change) -> str:
 
 
 def render(d: dict, ingest: dict | None, db_path: str, db_bytes: int | None,
-           shapes: dict | None = None, log_path: str = DEFAULT_LOG) -> str:
+           shapes: dict | None = None, log_path: str = DEFAULT_LOG, *,
+           map_html: str | None = None, heading: str = "RF dashboard",
+           head_extra: str = "") -> str:
+    """Build the page. The satellite dashboard passes its own map_html (already escaped),
+    heading and head_extra (stylesheet and script tags); everything else is shared."""
     k = d["kpi"]
     tabs = "".join(
         f'<a class="tab{" on" if key == d["range"] else ""}" href="{e(link(d, range=key))}">'
@@ -204,6 +213,8 @@ def render(d: dict, ingest: dict | None, db_path: str, db_bytes: int | None,
         f'<td class="right">{metric(p["reported_distance_km"], " km")}</td></tr>'
         for p in d["packets"]) or '<tr><td colspan="9" class="empty">No received packets in this period.</td></tr>'
     svg, outside = render_map(d, shapes)
+    if map_html is not None:
+        svg = map_html
     updated = ingest.get("updated_ts") if ingest else None
     if not updated:
         ingest_text = "Waiting for first log scan"
@@ -226,10 +237,10 @@ def render(d: dict, ingest: dict | None, db_path: str, db_bytes: int | None,
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="60">
-<title>LoRa iGate RF dashboard</title><style>{CSS}</style></head>
+<title>LoRa iGate {e(heading)}</title><style>{CSS}</style>{head_extra}</head>
 <body><main>
 <header><div><div class="eyebrow">CA2RXU LoRa APRS iGate · Received RF</div>
-<h1>RF dashboard</h1></div><div class="row"><nav class="tabs" aria-label="Period">{tabs}</nav>
+<h1>{e(heading)}</h1></div><div class="row"><nav class="tabs" aria-label="Period">{tabs}</nav>
 <a class="reload" href="{e(link(d))}">Reload now</a></div></header>
 <section class="kpis">
  <div class="card"><span>Received packets</span><strong>{k["packets"]}</strong><small>RX records in this period</small></div>
@@ -277,11 +288,7 @@ def make_handler(db_path: str, tz: ZoneInfo, shapes: dict | None = None,
             if url.path != "/":
                 self.send_error(404)
                 return
-            query = parse_qs(url.query)
-            range_key = query.get("range", ["today"])[0]
-            if range_key not in RANGES:
-                range_key = "today"
-            station = query.get("station", [""])[0][:24]
+            range_key, station = parse_query(url.query)
             try:
                 body = self.page(range_key, station)
                 status = 200
@@ -300,18 +307,7 @@ def make_handler(db_path: str, tz: ZoneInfo, shapes: dict | None = None,
             self.wfile.write(data)
 
         def page(self, range_key: str, station: str) -> str:
-            if not Path(db_path).exists():
-                d = load_empty(range_key, station, tz)
-                return render(d, None, db_path, None, shapes, log_path)
-            db = open_db(db_path)
-            try:
-                d = load(db, range_key=range_key, station=station, tz=tz)
-                ingest_row = db.execute("SELECT * FROM ingest_state WHERE id = 1").fetchone()
-                ingest = dict(ingest_row) if ingest_row else None
-            finally:
-                db.close()
-            size = sum(path.stat().st_size for path in Path(db_path).parent.glob(
-                Path(db_path).name + "*") if path.is_file())
+            d, ingest, size = read_page_data(db_path, range_key, station, tz)
             return render(d, ingest, db_path, size, shapes, log_path)
 
         def log_message(self, fmt, *args):
@@ -320,10 +316,38 @@ def make_handler(db_path: str, tz: ZoneInfo, shapes: dict | None = None,
     return Handler
 
 
+def parse_query(query: str) -> tuple[str, str]:
+    """The page's two settings from the URL: period and callsign filter."""
+    values = parse_qs(query)
+    range_key = values.get("range", ["today"])[0]
+    if range_key not in RANGES:
+        range_key = "today"
+    return range_key, values.get("station", [""])[0][:24]
+
+
+def read_page_data(db_path: str, range_key: str, station: str,
+                   tz: ZoneInfo) -> tuple[dict, dict | None, int | None]:
+    """Everything a page shows, read from the database (read-only): (data, ingest state,
+    database size in bytes). An empty page if the collector hasn't made the database yet."""
+    if not Path(db_path).exists():
+        return load_empty(range_key, station, tz), None, None
+    db = open_db(db_path)
+    try:
+        d = load(db, range_key=range_key, station=station, tz=tz)
+        ingest_row = db.execute("SELECT * FROM ingest_state WHERE id = 1").fetchone()
+        ingest = dict(ingest_row) if ingest_row else None
+    finally:
+        db.close()
+    size = sum(path.stat().st_size for path in Path(db_path).parent.glob(
+        Path(db_path).name + "*") if path.is_file())
+    return d, ingest, size
+
+
 def load_empty(range_key: str, station: str, tz: ZoneInfo) -> dict:
     return {
         "range": range_key, "station": station, "now": datetime.now(timezone.utc), "tz": tz,
-        "packets": [], "stations": [], "grid_counts": Counter(), "hours": Counter(),
+        "packets": [], "stations": [], "grid_counts": Counter(), "grid_stations": {},
+        "hours": Counter(),
         "kpi": {"packets": 0, "stations": 0, "avg_rssi": None, "avg_snr": None,
                 "farthest": None},
     }

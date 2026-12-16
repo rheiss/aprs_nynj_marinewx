@@ -1,0 +1,25 @@
+# /etc/systemd/system/marinewx-rf-satdashboard.service
+#
+# The RF dashboard with a satellite map. Reads data/rf_stats.db, which
+# marinewx-rf-dashboard fills, and serves a local-only page on 127.0.0.1:8082.
+# View it through SSH:
+#   ssh -L 8082:localhost:8082 root@YOUR-LINODE
+
+[Unit]
+Description=LoRa iGate RF dashboard, satellite map (aprs_nynj_marinewx)
+After=network-online.target marinewx-rf-dashboard.service
+Wants=network-online.target
+
+[Service]
+User=marinewx
+WorkingDirectory=/home/marinewx/aprs_nynj_marinewx
+EnvironmentFile=/home/marinewx/aprs_nynj_marinewx/.env
+ExecStart=/usr/bin/python3 aprs_marinewx_rf_satdashboard.py
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
